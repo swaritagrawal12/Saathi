@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from app.api.chat import router as chat_router
 from app.config import get_settings
 
 
@@ -31,6 +32,8 @@ def create_app() -> FastAPI:
             environment=settings.app_env,
             llm_provider=settings.llm_provider,
         )
+
+    app.include_router(chat_router)
 
     return app
 

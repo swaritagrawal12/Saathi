@@ -9,5 +9,5 @@ A running log of key technical, product, and ethical choices—and why we made t
 
 ## ADR-002: Config-driven LLM wrapper starting with Gemini
 - **Date:** 2026-12-05
-- **Decision:** Route all LLM calls through a single backend wrapper controlled by environment variables (`LLM_PROVIDER`, `LLM_MODEL_LIVE`, `LLM_MODEL_EXTRACTOR`), starting with `gemini` (`gemini-2.5-flash` for live calls, `gemini-2.5-pro` for post-call extraction).
+- **Decision:** Route all LLM calls through a single backend wrapper controlled by environment variables (`LLM_PROVIDER`, `LLM_MODEL_LIVE`, `LLM_MODEL_EXTRACTOR`), starting with `gemini` (`gemini-3.5-flash-lite` for live calls, `gemini-3.5-flash` for post-call extraction).
 - **Why:** Voice chat needs low latency and low cost per turn, while post-call extraction needs high accuracy. A thin wrapper lets us swap providers and benchmark models without rewriting business logic.
