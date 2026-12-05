@@ -8,9 +8,9 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
 
-    llm_provider: str = "openai"
-    llm_model_live: str = "gpt-4o-mini"
-    llm_model_extractor: str = "gpt-4o"
+    llm_provider: str = "gemini"
+    llm_model_live: str = "gemini-2.5-flash"
+    llm_model_extractor: str = "gemini-2.5-pro"
 
     openai_api_key: str = ""
     anthropic_api_key: str = ""

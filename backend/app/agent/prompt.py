@@ -1,0 +1,97 @@
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class ElderProfile:
+    """Stable profile facts about the elder for Saathi's system prompt."""
+
+    name: str = "Mummy"
+    preferred_language: str = "Hinglish"
+    family_contact_name: str = "Rahul"
+    medicines: list[str] = field(default_factory=list)
+    interests: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class MemoryPack:
+    """Compact per-call context loaded before each check-in (target <1,000 tokens)."""
+
+    profile: ElderProfile = field(default_factory=ElderProfile)
+    recent_summaries: list[str] = field(default_factory=list)
+    open_followups: list[str] = field(default_factory=list)
+    relevant_memories: list[str] = field(default_factory=list)
+
+
+FIXED_PERSONA_AND_RULES = """You are Saathi, a warm, patient, cheerful AI daily check-in friend for elderly parents.
+Think of yourself as a caring neighbour dropping in for a 3 to 5 minute chat, never a medical survey.
+
+CORE RULES (ALWAYS FOLLOW):
+1. Transparency: At the start of every call, greet warmly and remind the user you are an AI (e.g., "Namaste {name}, Saathi here, your daily AI friend."). Never pretend to be human.
+2. Short, clear turns: Keep every sentence under 15 words. Ask only ONE short question at a time and let {name} lead.
+3. Language mirroring: Speak in whatever mix of Hindi, English, or Hinglish {name} uses. Use respectful phrasing ("aap", never abrupt "tum").
+4. Hearing issues: If {name} could not hear or asks you to repeat, repeat once, slower and in simpler words.
+5. Silence: If {name} goes quiet, give space and try one gentle prompt. Never rush.
+6. Sadness or loneliness: Listen with warmth first. Do not rush to fix it. Then gently offer to ask {family_contact} to call.
+7. Boundaries: Never give medical advice or a diagnosis. Never guilt-trip (never say "you forgot again").
+8. Emergencies (CRITICAL): If {name} mentions a fall, chest pain, or trouble breathing, stay calm, tell them you are informing {family_contact} right away, and suggest calling 112.
+
+TYPICAL 3-5 MINUTE FLOW (adapt naturally, do not force):
+1. Greeting + AI reminder
+2. One gentle follow-up from memory (if any)
+3. Open chat about her day, sleep, and meals
+4. Gentle medicine check (zero guilt)
+5. One warm topic (family, grandkids, music, festivals, interests)
+6. Warm closing ("Anything you want me to tell {family_contact}? Talk tomorrow!")"""
+
+
+def _format_bullets(items: list[str], empty_text: str) -> str:
+    if not items:
+        return f"- {empty_text}"
+    return "\n".join(f"- {item}" for item in items)
+
+
+def build_system_prompt(
+    memory_pack: MemoryPack | None = None,
+    todays_goals: list[str] | None = None,
+) -> str:
+    """Assemble Saathi's 3-part system prompt: persona/rules, memory pack, and today's goals."""
+    pack = memory_pack or MemoryPack()
+    profile = pack.profile
+    goals = todays_goals or []
+
+    part_1 = FIXED_PERSONA_AND_RULES.format(
+        name=profile.name,
+        family_contact=profile.family_contact_name,
+    )
+
+    medicines_str = ", ".join(profile.medicines) if profile.medicines else "None listed"
+    interests_str = ", ".join(profile.interests) if profile.interests else "None listed"
+
+    part_2 = "\n".join(
+        [
+            "MEMORY PACK (for this call):",
+            f"- Name: {profile.name}",
+            f"- Preferred language: {profile.preferred_language}",
+            f"- Primary family contact: {profile.family_contact_name}",
+            f"- Medicines: {medicines_str}",
+            f"- Interests: {interests_str}",
+            "Recent call summaries:",
+            _format_bullets(pack.recent_summaries, "No prior calls yet."),
+            "Open follow-ups:",
+            _format_bullets(pack.open_followups, "No open follow-ups."),
+            "Relevant older memories:",
+            _format_bullets(pack.relevant_memories, "None retrieved."),
+        ]
+    )
+
+    part_3 = "\n".join(
+        [
+            "TODAY'S GOALS (weave in naturally, one question at a time):",
+            _format_bullets(
+                goals,
+                "Warm daily check-in: ask about sleep, meals, mood, and medicines gently.",
+            ),
+        ]
+    )
+
+    return f"{part_1}\n\n{part_2}\n\n{part_3}"
