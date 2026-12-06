@@ -1,6 +1,9 @@
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from google import genai
+from google.genai import types
 from pydantic import BaseModel, Field
 
 from app.api.chat import (
@@ -30,6 +33,73 @@ class CompleteCallResponse(BaseModel):
     call_id: str | None
     saved_to_db: bool
     extraction: CallExtraction
+
+
+class LiveEmotionRequest(BaseModel):
+    elder_name: str = Field(default="Mummy", min_length=1, max_length=80)
+    messages: list[MessageItem] = Field(default_factory=list)
+
+
+class LiveEmotionResponse(BaseModel):
+    mood: int = Field(ge=1, le=5)
+    emotion: Literal[
+        "joyful", "content", "calm", "tired", "lonely", "pain", "worried"
+    ] = "content"
+    note: str = Field(default="Here and listening warmly.", max_length=80)
+
+
+def detect_live_emotion(
+    *,
+    elder_name: str,
+    messages: list[MessageItem],
+    settings: Settings,
+) -> LiveEmotionResponse:
+    """Detect real-time elder emotion from recent turns for the live companion."""
+    if not messages or not settings.gemini_api_key:
+        return LiveEmotionResponse(
+            mood=4, emotion="content", note="Warmly listening with you."
+        )
+
+    recent_lines = "\n".join(
+        f"{elder_name if m.role == 'user' else 'Saathi'}: {m.content}"
+        for m in messages[-4:]
+    )
+    client = genai.Client(api_key=settings.gemini_api_key)
+    response = client.models.generate_content(
+        model=settings.llm_model_extractor,
+        contents=f"Recent dialogue:\n{recent_lines}",
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "Read the elder's latest messages (Hindi, English, or Hinglish) and classify "
+                "their current emotional state accurately: mood 1 (hurt/emergency/distressed) to "
+                "5 (joyful/cheerful), emotion tag, and a short 4-8 word warm companion note "
+                "addressed kindly to the elder."
+            ),
+            temperature=0.1,
+            response_mime_type="application/json",
+            response_schema=LiveEmotionResponse,
+        ),
+    )
+    return LiveEmotionResponse.model_validate_json(response.text or "{}")
+
+
+@router.post("/emotion", response_model=LiveEmotionResponse)
+def get_live_emotion(
+    payload: LiveEmotionRequest,
+    settings: Settings = Depends(get_settings),
+) -> LiveEmotionResponse:
+    """Fast non-blocking emotion check so Noor reacts accurately mid-conversation."""
+    try:
+        return detect_live_emotion(
+            elder_name=payload.elder_name,
+            messages=payload.messages,
+            settings=settings,
+        )
+    except Exception:
+        logger.warning("Live emotion detection fallback", exc_info=True)
+        return LiveEmotionResponse(
+            mood=4, emotion="content", note="Right here listening with you."
+        )
 
 
 def get_extractor_dependency(

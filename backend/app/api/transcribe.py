@@ -30,7 +30,10 @@ async def transcribe_audio(
     stt: STTClient = Depends(get_stt_dependency),
 ) -> TranscribeResponse:
     """Transcribe an uploaded push-to-talk audio clip into text."""
-    audio_bytes = await file.read()
+    try:
+        audio_bytes = await file.read()
+    finally:
+        await file.close()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
     if len(audio_bytes) > MAX_AUDIO_BYTES:

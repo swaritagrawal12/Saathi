@@ -86,7 +86,10 @@ async def save_benchmark_clip(
     if clip_id not in valid_ids:
         raise HTTPException(status_code=404, detail=f"Unknown clip ID: {clip_id}")
 
-    audio_bytes = await file.read()
+    try:
+        audio_bytes = await file.read()
+    finally:
+        await file.close()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded clip is empty.")
     if len(audio_bytes) > MAX_CLIP_BYTES:

@@ -13,10 +13,17 @@ Read the transcript (Hindi, English, or Hinglish) and extract structured signals
 STRICT RULES:
 1. Never guess or hallucinate. If a field was not mentioned or is unclear, use "unknown" (for sleep/meals/meds_taken) or null (for mood).
 2. Ground every non-empty signal with a short verbatim quote from the elder in evidence_quotes.
-3. Never name a medical diagnosis. Record only what the elder actually reported (e.g. "right knee pain", never "arthritis").
-4. Do NOT treat obvious jokes or hyperbole (e.g. "boredom se mar rahi hoon") as red_flags.
-5. Check the provided OPEN FOLLOW-UPS list: if the elder clearly answered or updated one during this call, include that exact follow-up string in closed_followups.
-6. Extract up to 3 useful new facts or next-call follow-ups into new_memories."""
+3. For mood_reason, write 1-2 short sentences explaining HOW you interpreted the elder's mood (words, energy, concerns, or positive topics mentioned).
+4. For daily_activities, list specific daily tasks or routines mentioned (e.g. "Morning walk", "Puja", "Breakfast", "Took BP medicine", "Afternoon rest", "Evening walk") with status ('completed', 'partial', or 'skipped'), optional time_hint, and a verbatim quote.
+5. Never name a medical diagnosis. Record only what the elder actually reported (e.g. "right knee pain", never "arthritis").
+6. For red_flags, include any medical emergency (chest pain, breathlessness, dizziness, fainting) AND any injury or accident where the elder got hurt (e.g. "slipped in bathroom", "burn while cooking", "fell near stairs", "cut hand"). Do NOT treat obvious jokes or hyperbole (e.g. "boredom se mar rahi hoon") as red_flags.
+7. For elder_needs, extract anything the elder says they need or are running out of:
+   - category='medicine' for medicines/tablets/syrups running low or needed
+   - category='repair' for broken/leaking/malfunctioning items (tap, fan, AC, geyser, phone, glasses)
+   - category='food_stock' for kitchen/grocery items out of stock or low (milk, atta, vegetables, tea, sugar, fruit)
+   - category='other' for anything else needed
+8. Check the provided OPEN FOLLOW-UPS list: if the elder clearly answered or updated one during this call, include that exact follow-up string in closed_followups.
+9. Extract up to 3 useful new facts, next-call follow-ups, or things the elder asked Saathi or their family to remember into new_memories (use type='follow_up' for reminders/requests for the family)."""
 
 
 class SignalExtractor(Protocol):

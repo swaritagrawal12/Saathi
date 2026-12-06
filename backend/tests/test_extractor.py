@@ -5,7 +5,13 @@ from fastapi.testclient import TestClient
 from app.agent.prompt import ElderProfile, MemoryPack
 from app.api.calls import get_extractor_dependency
 from app.api.chat import get_embedding_dependency, get_memory_store_dependency
-from app.extractor.schema import CallExtraction, EvidenceQuotes, NewMemoryItem
+from app.extractor.schema import (
+    CallExtraction,
+    DailyActivity,
+    ElderNeed,
+    EvidenceQuotes,
+    NewMemoryItem,
+)
 from app.extractor.service import GeminiSignalExtractor, format_transcript_for_extraction
 from app.llm.client import ChatMessage
 from app.main import app
@@ -26,10 +32,27 @@ class FakeExtractor:
         return CallExtraction(
             summary="Mummy took her morning BP tablet and said her knee feels better.",
             mood=4,
+            mood_reason="Sounded upbeat and relieved about knee improvement.",
             sleep="good",
             meals="ate well",
             meds_taken="yes",
             pain_sites=[],
+            daily_activities=[
+                DailyActivity(
+                    activity="Took morning BP tablet",
+                    status="completed",
+                    time_hint="morning",
+                    quote="BP goli le li",
+                )
+            ],
+            elder_needs=[
+                ElderNeed(
+                    item="Kitchen tap washer repair",
+                    category="repair",
+                    urgency="normal",
+                    quote="Kitchen ka nal tapak raha hai.",
+                )
+            ],
             evidence_quotes=EvidenceQuotes(
                 meds="BP goli le li",
                 pain="aaj ghutna theek hai",
@@ -130,3 +153,29 @@ def test_complete_call_endpoint_extracts_and_persists() -> None:
     assert fake_ext.last_open_followups == ["Ask how her knee feels today."]
     assert fake_store.saved_payload is not None
     assert fake_store.saved_payload["duration_seconds"] == 180
+
+
+def test_live_emotion_endpoint_returns_emotion(monkeypatch) -> None:
+    from app.api import calls as calls_api
+
+    monkeypatch.setattr(
+        calls_api,
+        "detect_live_emotion",
+        lambda **kwargs: calls_api.LiveEmotionResponse(
+            mood=2, emotion="lonely", note="Sending warm company your way."
+        ),
+    )
+    client = TestClient(app)
+    res = client.post(
+        "/calls/emotion",
+        json={
+            "elder_name": "Mummy",
+            "messages": [{"role": "user", "content": "Aaj thoda akelepan lag raha hai."}],
+        },
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "mood": 2,
+        "emotion": "lonely",
+        "note": "Sending warm company your way.",
+    }

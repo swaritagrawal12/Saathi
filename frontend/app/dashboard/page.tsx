@@ -1,0 +1,2735 @@
+"use client";
+
+import Link from "next/link";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { NoorMoodEmoji, SaathiCompanion } from "../../components/SaathiCompanion";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+type DailyActivity = {
+  activity: string;
+  status: "completed" | "partial" | "skipped";
+  time_hint: string | null;
+  quote: string | null;
+};
+
+type ElderNeed = {
+  item: string;
+  category: "medicine" | "repair" | "food_stock" | "other";
+  urgency: "normal" | "urgent";
+  quote: string | null;
+};
+
+type DashboardNeed = ElderNeed & {
+  id: string;
+  call_id: string | null;
+  status: "open" | "fulfilled";
+  created_at: string;
+  updated_at: string;
+};
+
+type ReminderCategory = "medicine" | "walk" | "meal" | "appointment" | "routine";
+
+type DashboardReminder = {
+  id: string;
+  instruction: string;
+  category: ReminderCategory;
+  remind_at: string | null;
+  recurrence: "once" | "daily";
+  status: "scheduled" | "completed" | "cancelled";
+  created_at: string;
+  updated_at: string;
+};
+
+type ElderInfo = {
+  id: string;
+  name: string;
+  preferred_language: string;
+  call_time: string;
+  medicines: string[];
+  interests: string[];
+  family_contacts: Record<string, unknown>[];
+  avatar_url: string | null;
+  phone: string | null;
+};
+
+type DashboardCall = {
+  id: string;
+  started_at: string;
+  duration_seconds: number | null;
+  summary: string | null;
+  status: string;
+  mood: number | null;
+  mood_reason: string | null;
+  sleep: string | null;
+  meals: string | null;
+  meds_taken: string | null;
+  pain_sites: string[];
+  confusion_markers: string[];
+  red_flags: string[];
+  daily_activities: DailyActivity[];
+  elder_needs: ElderNeed[];
+  evidence_quotes: Record<string, string>;
+  confidence: number | null;
+};
+
+type DashboardMemory = {
+  id: string;
+  fact: string;
+  type: string;
+  status: string;
+  first_seen: string;
+  last_confirmed: string;
+};
+
+type DashboardAlert = {
+  id: string;
+  type: string;
+  severity: string;
+  message: string;
+  status: string;
+  created_at: string;
+};
+
+type DashboardData = {
+  elder: ElderInfo | null;
+  calls: DashboardCall[];
+  memories: DashboardMemory[];
+  alerts: DashboardAlert[];
+  needs: DashboardNeed[];
+  reminders: DashboardReminder[];
+};
+
+type ActivityRollupItem = DailyActivity & {
+  callTime: string;
+};
+
+const MOOD_META: Record<
+  number,
+  {
+    label: string;
+    accentText: string;
+    fallbackReason: string;
+  }
+> = {
+  5: {
+    label: "cheerful",
+    accentText: "text-violet-700",
+    fallbackReason: "High energy, warm tone, and positive conversation throughout the check-in.",
+  },
+  4: {
+    label: "doing well",
+    accentText: "text-violet-700",
+    fallbackReason: "Calm, comfortable, and engaged warmly during the call.",
+  },
+  3: {
+    label: "steady",
+    accentText: "text-amber-700",
+    fallbackReason: "Balanced overall with neither strong excitement nor clear distress.",
+  },
+  2: {
+    label: "a bit low",
+    accentText: "text-orange-700",
+    fallbackReason: "Mentioned discomfort, fatigue, or quiet/low energy during the check-in.",
+  },
+  1: {
+    label: "distressed",
+    accentText: "text-rose-700",
+    fallbackReason: "Expressed significant pain, worry, or emotional distress.",
+  },
+};
+
+const NEED_CATEGORY_META: Record<
+  ElderNeed["category"],
+  { label: string; icon: string; cardBg: string }
+> = {
+  medicine: { label: "Medicine", icon: "💊", cardBg: "bg-[#EAE6DC]" },
+  repair: { label: "Repair", icon: "🔧", cardBg: "bg-[#F6F89A]" },
+  food_stock: { label: "Food Stock", icon: "🛒", cardBg: "bg-[#EAE6DC]" },
+  other: { label: "Other", icon: "📦", cardBg: "bg-slate-100" },
+};
+
+const REMINDER_CATEGORY_META: Record<
+  ReminderCategory,
+  { label: string; icon: string; chipClass: string }
+> = {
+  medicine: { label: "Medicine", icon: "💊", chipClass: "bg-sky-50 text-sky-700 border-sky-200" },
+  walk: { label: "Walk", icon: "🚶", chipClass: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  meal: { label: "Meal", icon: "🍽️", chipClass: "bg-amber-50 text-amber-700 border-amber-200" },
+  appointment: { label: "Doctor", icon: "🩺", chipClass: "bg-violet-50 text-violet-700 border-violet-200" },
+  routine: { label: "Routine", icon: "🔔", chipClass: "bg-slate-100 text-slate-700 border-slate-200" },
+};
+
+const QUICK_REMINDER_PRESETS: { label: string; category: ReminderCategory; text: string }[] = [
+  {
+    label: "💊 Evening Vitamin D",
+    category: "medicine",
+    text: "Remind her gently to take her Vitamin D tablet after meals.",
+  },
+  {
+    label: "🚶 15-min Walk",
+    category: "walk",
+    text: "Encourage her to go for a gentle 15-minute evening walk if knees feel okay.",
+  },
+  {
+    label: "💧 Drink Water",
+    category: "meal",
+    text: "Remind her to keep sipping warm water throughout the afternoon.",
+  },
+];
+
+function formatDateTime(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function isSameLocalDay(aIso: string, now: Date): boolean {
+  const d = new Date(aIso);
+  if (Number.isNaN(d.getTime())) return false;
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+}
+
+async function resizeImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read selected image"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file"));
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas unavailable"));
+          return;
+        }
+        const scale = Math.max(size / img.width, size / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const offsetX = (size - drawW) / 2;
+        const offsetY = (size - drawH) / 2;
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function isSleepActivity(text: string): boolean {
+  return /sleep|neend/i.test(text);
+}
+
+function isMealActivity(text: string): boolean {
+  return /meal|breakfast|lunch|dinner|eat|eating|khana|chai|nashta/i.test(text);
+}
+
+function isMedicineActivity(text: string): boolean {
+  return /med|tablet|goli|dawai|pill/i.test(text);
+}
+
+function deriveDynamicActivities(calls: DashboardCall[]): {
+  items: ActivityRollupItem[];
+  scopeLabel: string;
+} {
+  if (calls.length === 0) {
+    return { items: [], scopeLabel: "No check-ins yet" };
+  }
+
+  const now = new Date();
+  const todaysCalls = calls.filter((c) => isSameLocalDay(c.started_at, now));
+  const relevantCalls = todaysCalls.length > 0 ? todaysCalls : [calls[0]];
+  const scopeLabel =
+    todaysCalls.length > 0
+      ? `Today (${todaysCalls.length} call${todaysCalls.length > 1 ? "s" : ""})`
+      : `Latest (${formatDateTime(calls[0].started_at)})`;
+
+  const ordered = [...relevantCalls].reverse();
+  const byKey = new Map<string, ActivityRollupItem>();
+
+  for (const call of ordered) {
+    const itemsFromCall: DailyActivity[] = [...call.daily_activities];
+    const hasMeds = itemsFromCall.some((item) => isMedicineActivity(item.activity));
+    const hasMeals = itemsFromCall.some((item) => isMealActivity(item.activity));
+    const hasSleep = itemsFromCall.some((item) => isSleepActivity(item.activity));
+
+    if (!hasMeds && call.meds_taken && call.meds_taken !== "unknown") {
+      itemsFromCall.push({
+        activity: "Daily medicines",
+        status: call.meds_taken === "yes" ? "completed" : "skipped",
+        time_hint: "routine",
+        quote: call.evidence_quotes.meds ?? null,
+      });
+    }
+    if (!hasMeals && call.meals && call.meals !== "unknown") {
+      itemsFromCall.push({
+        activity: `Meals (${call.meals})`,
+        status:
+          call.meals === "skipped"
+            ? "skipped"
+            : call.meals === "light"
+              ? "partial"
+              : "completed",
+        time_hint: "routine",
+        quote: call.evidence_quotes.meals ?? null,
+      });
+    }
+    if (!hasSleep && call.sleep && call.sleep !== "unknown") {
+      itemsFromCall.push({
+        activity: `Sleep (${call.sleep})`,
+        status:
+          call.sleep === "poor"
+            ? "skipped"
+            : call.sleep === "disturbed"
+              ? "partial"
+              : "completed",
+        time_hint: "night",
+        quote: call.evidence_quotes.sleep ?? null,
+      });
+    }
+
+    const callUpdatesSleep = itemsFromCall.some((item) => isSleepActivity(item.activity));
+    const callUpdatesMeals = itemsFromCall.some((item) => isMealActivity(item.activity));
+    const callUpdatesMeds = itemsFromCall.some((item) => isMedicineActivity(item.activity));
+
+    if (callUpdatesSleep) {
+      for (const existingKey of Array.from(byKey.keys())) {
+        if (existingKey.startsWith("__sleep__:") || isSleepActivity(existingKey)) {
+          byKey.delete(existingKey);
+        }
+      }
+    }
+    if (callUpdatesMeals) {
+      for (const existingKey of Array.from(byKey.keys())) {
+        if (existingKey.startsWith("__meals__:") || isMealActivity(existingKey)) {
+          byKey.delete(existingKey);
+        }
+      }
+    }
+    if (callUpdatesMeds) {
+      for (const existingKey of Array.from(byKey.keys())) {
+        if (existingKey === "__meds__") {
+          byKey.delete(existingKey);
+        }
+      }
+    }
+
+    for (let idx = 0; idx < itemsFromCall.length; idx++) {
+      const entry = itemsFromCall[idx];
+      const normalized = entry.activity.trim().toLowerCase();
+      let mapKey = normalized;
+      if (isSleepActivity(normalized)) {
+        mapKey = `__sleep__:${idx}`;
+      } else if (isMealActivity(normalized)) {
+        mapKey = `__meals__:${idx}`;
+      } else if (normalized === "daily medicines") {
+        mapKey = "__meds__";
+      }
+      byKey.set(mapKey, { ...entry, callTime: call.started_at });
+    }
+  }
+
+  return { items: Array.from(byKey.values()).reverse(), scopeLabel };
+}
+
+type WeeklySleepDay = {
+  dateKey: string;
+  weekday: string;
+  dayNum: number;
+  sleep: string | null;
+  mood: number | null;
+  quote: string | null;
+};
+
+type WeeklyPainEntry = {
+  callId: string;
+  startedAt: string;
+  painSites: string[];
+  quote: string | null;
+};
+
+type WeeklyTrackerSummary = {
+  sleepDays: WeeklySleepDay[];
+  goodSleepDays: number;
+  loggedSleepDays: number;
+  medsAdherencePct: number;
+  painFreePct: number;
+  sleepHeadline: string;
+  painStatus: "pain_free" | "recovering" | "ongoing" | "new";
+  painHeadline: string;
+  painEntries: WeeklyPainEntry[];
+  weeklyEmergencies: {
+    id: string;
+    message: string;
+    date: string;
+    status: string;
+  }[];
+  elderFamilyReminders: {
+    id: string;
+    label: string;
+    kind: string;
+    date: string;
+  }[];
+};
+
+function toLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function deriveWeeklyTracker(data: DashboardData | null): WeeklyTrackerSummary {
+  const now = new Date();
+  const weekCutoff = new Date(now);
+  weekCutoff.setHours(0, 0, 0, 0);
+  weekCutoff.setDate(weekCutoff.getDate() - 6);
+
+  const calls = data?.calls ?? [];
+  const weeklyCalls = calls.filter((c) => {
+    const dt = new Date(c.started_at);
+    return !Number.isNaN(dt.getTime()) && dt >= weekCutoff;
+  });
+
+  const sleepDays: WeeklySleepDay[] = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const dayDate = new Date(now);
+    dayDate.setDate(now.getDate() - offset);
+    const key = toLocalDateKey(dayDate);
+
+    const dayCalls = weeklyCalls.filter((c) => {
+      const dt = new Date(c.started_at);
+      return !Number.isNaN(dt.getTime()) && toLocalDateKey(dt) === key;
+    });
+    const bestSleepCall =
+      dayCalls.find((c) => c.sleep && c.sleep !== "unknown") ?? dayCalls[0] ?? null;
+
+    sleepDays.push({
+      dateKey: key,
+      weekday: dayDate.toLocaleDateString(undefined, { weekday: "short" }),
+      dayNum: dayDate.getDate(),
+      sleep: bestSleepCall?.sleep ?? null,
+      mood: dayCalls.find((c) => c.mood !== null)?.mood ?? null,
+      quote: bestSleepCall?.evidence_quotes.sleep ?? null,
+    });
+  }
+
+  const loggedDays = sleepDays.filter((d) => d.sleep && d.sleep !== "unknown");
+  const goodSleepDays = loggedDays.filter(
+    (d) => d.sleep?.toLowerCase() === "good",
+  ).length;
+
+  const medsLogged = weeklyCalls.filter(
+    (c) => c.meds_taken === "yes" || c.meds_taken === "no",
+  );
+  const medsAdherencePct =
+    medsLogged.length > 0
+      ? Math.round(
+          (medsLogged.filter((c) => c.meds_taken === "yes").length / medsLogged.length) *
+            100,
+        )
+      : 0;
+
+  const painFreePct =
+    weeklyCalls.length > 0
+      ? Math.round(
+          (weeklyCalls.filter((c) => c.pain_sites.length === 0).length /
+            weeklyCalls.length) *
+            100,
+        )
+      : 100;
+
+  let sleepHeadline = "No sleep logs recorded in the past 7 days";
+  if (loggedDays.length > 0) {
+    if (goodSleepDays === loggedDays.length) {
+      sleepHeadline = `Restful week — slept well on all ${loggedDays.length} checked days.`;
+    } else if (goodSleepDays >= Math.ceil(loggedDays.length / 2)) {
+      sleepHeadline = `Mostly good sleep across ${goodSleepDays} of ${loggedDays.length} checked days.`;
+    } else {
+      sleepHeadline = `Sleep needed attention (${goodSleepDays}/${loggedDays.length} good nights).`;
+    }
+  }
+
+  const weeklyOldestFirst = [...weeklyCalls].reverse();
+  const painEntries: WeeklyPainEntry[] = weeklyOldestFirst
+    .filter((c) => c.pain_sites.length > 0 || Boolean(c.evidence_quotes.pain))
+    .map((c) => ({
+      callId: c.id,
+      startedAt: c.started_at,
+      painSites: c.pain_sites,
+      quote: c.evidence_quotes.pain ?? null,
+    }));
+
+  const callsWithPain = weeklyOldestFirst.filter((c) => c.pain_sites.length > 0);
+  const latestWeeklyCall = weeklyCalls[0] ?? null;
+  const latestHasPain = (latestWeeklyCall?.pain_sites.length ?? 0) > 0;
+
+  let painStatus: WeeklyTrackerSummary["painStatus"] = "pain_free";
+  let painHeadline = "Pain-free across all check-ins this week.";
+  if (callsWithPain.length > 0) {
+    if (!latestHasPain) {
+      painStatus = "recovering";
+      const earlierSites = Array.from(
+        new Set(callsWithPain.flatMap((c) => c.pain_sites)),
+      ).join(", ");
+      painHeadline = `Recovering — ${earlierSites} reported earlier this week cleared in latest check-in.`;
+    } else if (callsWithPain.length > 1) {
+      painStatus = "ongoing";
+      painHeadline = `Ongoing discomfort (${latestWeeklyCall?.pain_sites.join(", ")}) — monitor recovery.`;
+    } else {
+      painStatus = "new";
+      painHeadline = `Newly reported discomfort: ${latestWeeklyCall?.pain_sites.join(", ")}.`;
+    }
+  }
+
+  const weeklyEmergencies: WeeklyTrackerSummary["weeklyEmergencies"] = [];
+  for (const alert of data?.alerts ?? []) {
+    const dt = new Date(alert.created_at);
+    if (!Number.isNaN(dt.getTime()) && dt >= weekCutoff) {
+      weeklyEmergencies.push({
+        id: `alert-${alert.id}`,
+        message: alert.message,
+        date: alert.created_at,
+        status: alert.status,
+      });
+    }
+  }
+  for (const call of weeklyCalls) {
+    for (const flag of call.red_flags) {
+      const alreadyListed = weeklyEmergencies.some((e) =>
+        e.message.toLowerCase().includes(flag.toLowerCase()),
+      );
+      if (!alreadyListed) {
+        weeklyEmergencies.push({
+          id: `callflag-${call.id}-${flag}`,
+          message: flag,
+          date: call.started_at,
+          status: "logged",
+        });
+      }
+    }
+  }
+
+  const elderFamilyReminders: WeeklyTrackerSummary["elderFamilyReminders"] = [];
+  for (const need of data?.needs ?? []) {
+    const dt = new Date(need.created_at);
+    if (
+      need.status === "open" ||
+      (!Number.isNaN(dt.getTime()) && dt >= weekCutoff)
+    ) {
+      elderFamilyReminders.push({
+        id: `need-${need.id}`,
+        label: need.item,
+        kind: NEED_CATEGORY_META[need.category]?.label ?? "Need",
+        date: need.created_at,
+      });
+    }
+  }
+  for (const mem of data?.memories ?? []) {
+    const dt = new Date(mem.last_confirmed);
+    if (
+      mem.type === "follow_up" &&
+      !Number.isNaN(dt.getTime()) &&
+      dt >= weekCutoff
+    ) {
+      elderFamilyReminders.push({
+        id: `mem-${mem.id}`,
+        label: mem.fact,
+        kind: "Follow-up",
+        date: mem.last_confirmed,
+      });
+    }
+  }
+
+  return {
+    sleepDays,
+    goodSleepDays,
+    loggedSleepDays: loggedDays.length,
+    medsAdherencePct,
+    painFreePct,
+    sleepHeadline,
+    painStatus,
+    painHeadline,
+    painEntries: [...painEntries].reverse(),
+    weeklyEmergencies,
+    elderFamilyReminders,
+  };
+}
+
+function HorizontalDotMatrix({
+  label,
+  percent,
+  activeColor,
+}: {
+  label: string;
+  percent: number;
+  activeColor: string;
+}) {
+  const cols = 16;
+  const activeCols = Math.round((Math.max(0, Math.min(100, percent)) / 100) * cols);
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between text-xs">
+        <span className="font-medium text-slate-700">{label}</span>
+        <span className="font-semibold text-slate-900">{percent}%</span>
+      </div>
+      <div
+        className="grid gap-1"
+        style={{ gridTemplateColumns: "repeat(16, minmax(0, 1fr))" }}
+        aria-hidden="true"
+      >
+        {Array.from({ length: cols * 2 }).map((_, idx) => {
+          const colIdx = idx % cols;
+          const active = colIdx < activeCols;
+          return (
+            <span
+              key={idx}
+              className="h-2 w-2 rounded-full transition-colors"
+              style={{
+                backgroundColor: active ? activeColor : "#f1f5f9",
+                opacity: active ? 0.55 + (colIdx / cols) * 0.45 : 1,
+              }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function SegmentedIndigoProgress({ percent }: { percent: number }) {
+  const totalPills = 18;
+  const filledCount = Math.round((Math.max(0, Math.min(100, percent)) / 100) * totalPills);
+  return (
+    <div className="flex items-center gap-[3px]" aria-hidden="true">
+      {Array.from({ length: totalPills }).map((_, idx) => {
+        const filled = idx < filledCount;
+        return (
+          <span
+            key={idx}
+            className="h-5 flex-1 rounded-md transition-all"
+            style={{
+              backgroundColor: filled ? "#2B3192" : "#E5E7EB",
+              opacity: filled ? 0.55 + (idx / totalPills) * 0.45 : 0.7,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function ElderAvatar({
+  name,
+  avatarUrl,
+  sizeClass = "h-20 w-20 text-2xl",
+}: {
+  name: string;
+  avatarUrl: string | null | undefined;
+  sizeClass?: string;
+}) {
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+
+  if (avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={avatarUrl}
+        alt={`${name} profile photo`}
+        className={`${sizeClass} shrink-0 rounded-full object-cover ring-2 ring-white shadow-xs`}
+      />
+    );
+  }
+
+  return (
+    <div
+      aria-label={`${name} avatar`}
+      className={`${sizeClass} flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-200 via-amber-100 to-rose-100 font-semibold text-slate-900 ring-2 ring-white shadow-xs`}
+    >
+      {initials || "E"}
+    </div>
+  );
+}
+
+export default function DashboardPage() {
+  const [elders, setElders] = useState<ElderInfo[]>([]);
+  const [elderName, setElderName] = useState<string>("Mummy");
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedMoodIds, setExpandedMoodIds] = useState<Record<string, boolean>>({});
+  const [navSection, setNavSection] = useState<
+    "home" | "needs" | "reminders" | "calls" | "memories"
+  >("home");
+  const [needFilter, setNeedFilter] = useState<
+    "all" | "urgent" | "medicine" | "repair" | "food_stock" | "other"
+  >("all");
+  const [showFulfilledNeeds, setShowFulfilledNeeds] = useState(false);
+  const [showPastReminders, setShowPastReminders] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+
+  // Reminder creation form state
+  const [remInstruction, setRemInstruction] = useState("");
+  const [remCategory, setRemCategory] = useState<ReminderCategory>("medicine");
+  const [remAt, setRemAt] = useState("");
+  const [remRecurrence, setRemRecurrence] = useState<"once" | "daily">("once");
+  const [savingReminder, setSavingReminder] = useState(false);
+
+  // Add elder modal state
+  const [showAddElder, setShowAddElder] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newLanguage, setNewLanguage] = useState("Hinglish");
+  const [newCallTime, setNewCallTime] = useState("10:00");
+  const [newMedicines, setNewMedicines] = useState("");
+  const [newInterests, setNewInterests] = useState("");
+  const [newContactName, setNewContactName] = useState("Swarit");
+  const [newContactRelation, setNewContactRelation] = useState("son");
+  const [newPhone, setNewPhone] = useState("");
+  const [newAvatarUrl, setNewAvatarUrl] = useState<string | null>(null);
+  const [savingElder, setSavingElder] = useState(false);
+
+  // Direct family call modal state
+  const [showCallModal, setShowCallModal] = useState(false);
+  const [phoneInput, setPhoneInput] = useState("");
+  const [savingPhone, setSavingPhone] = useState(false);
+
+  const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadEldersList() {
+      try {
+        const res = await fetch(`${API_URL}/dashboard/elders`);
+        if (!res.ok) return;
+        const rows = (await res.json()) as ElderInfo[];
+        if (!cancelled && rows.length > 0) {
+          setElders(rows);
+          setElderName((current) =>
+            rows.some((r) => r.name.toLowerCase() === current.toLowerCase())
+              ? current
+              : rows[0].name,
+          );
+        }
+      } catch {
+        // Silent fallback until main snapshot loads
+      }
+    }
+
+    void loadEldersList();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadDashboard() {
+      try {
+        const response = await fetch(
+          `${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`,
+        );
+        const body = await response.json();
+        if (!response.ok) {
+          throw new Error(
+            body.detail || `Failed to load dashboard (${response.status})`,
+          );
+        }
+        if (!cancelled) {
+          setData(body as DashboardData);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load dashboard",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void loadDashboard();
+
+    const handleWindowFocus = () => {
+      void loadDashboard();
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [elderName]);
+
+  async function refreshCurrent() {
+    setLoading(true);
+    setError(null);
+    try {
+      const [dashRes, eldersRes] = await Promise.all([
+        fetch(`${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`),
+        fetch(`${API_URL}/dashboard/elders`),
+      ]);
+      const dashBody = await dashRes.json();
+      if (!dashRes.ok) {
+        throw new Error(
+          dashBody.detail || `Failed to load dashboard (${dashRes.status})`,
+        );
+      }
+      setData(dashBody as DashboardData);
+      if (eldersRes.ok) {
+        setElders((await eldersRes.json()) as ElderInfo[]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load dashboard");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleHeroPhotoChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !data?.elder) return;
+
+    setBusyActionId("avatar");
+    try {
+      const resized = await resizeImageToDataUrl(file);
+      const res = await fetch(`${API_URL}/dashboard/elders/${data.elder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ avatar_url: resized }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to update elder photo");
+      }
+      const updated = body as ElderInfo;
+      setData((prev) => (prev ? { ...prev, elder: updated } : prev));
+      setElders((prev) => prev.map((el) => (el.id === updated.id ? updated : el)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Photo upload failed");
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleNewModalPhotoChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const resized = await resizeImageToDataUrl(file);
+      setNewAvatarUrl(resized);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not process image");
+    }
+  }
+
+  async function handleCreateElder(e: FormEvent) {
+    e.preventDefault();
+    const cleanName = newName.trim();
+    if (!cleanName) return;
+
+    setSavingElder(true);
+    setError(null);
+    try {
+      const medicines = newMedicines
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean);
+      const interests = newInterests
+        .split(",")
+        .map((i) => i.trim())
+        .filter(Boolean);
+
+      const res = await fetch(`${API_URL}/dashboard/elders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          preferred_language: newLanguage,
+          call_time: newCallTime || "10:00",
+          medicines,
+          interests,
+          family_contact_name: newContactName.trim() || "Swarit",
+          family_relation: newContactRelation.trim() || "family",
+          phone: newPhone.trim() || null,
+          avatar_url: newAvatarUrl,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to add elder profile");
+      }
+      const created = body as ElderInfo;
+      setElders((prev) => [...prev, created]);
+      setElderName(created.name);
+      setLoading(true);
+      setShowAddElder(false);
+      setNewName("");
+      setNewMedicines("");
+      setNewInterests("");
+      setNewPhone("");
+      setNewAvatarUrl(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add profile");
+    } finally {
+      setSavingElder(false);
+    }
+  }
+
+  function openDirectCallModal() {
+    setPhoneInput(data?.elder?.phone ?? "");
+    setShowCallModal(true);
+  }
+
+  async function handleSaveElderPhone(e: FormEvent) {
+    e.preventDefault();
+    if (!data?.elder) return;
+    setSavingPhone(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/elders/${data.elder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: phoneInput.trim() }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to save phone number");
+      }
+      const updated = body as ElderInfo;
+      setData((prev) => (prev ? { ...prev, elder: updated } : prev));
+      setElders((prev) => prev.map((el) => (el.id === updated.id ? updated : el)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save phone number");
+    } finally {
+      setSavingPhone(false);
+    }
+  }
+
+  async function handleCreateReminder(e: FormEvent) {
+    e.preventDefault();
+    const cleanInstruction = remInstruction.trim();
+    if (!cleanInstruction) return;
+
+    setSavingReminder(true);
+    setError(null);
+    try {
+      const remindAtIso = remAt ? new Date(remAt).toISOString() : null;
+      const res = await fetch(`${API_URL}/dashboard/reminders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          elder_name: elderName,
+          instruction: cleanInstruction,
+          category: remCategory,
+          remind_at: remindAtIso,
+          recurrence: remRecurrence,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to save reminder");
+      }
+      const created = body as DashboardReminder;
+      setData((prev) =>
+        prev ? { ...prev, reminders: [created, ...prev.reminders] } : prev,
+      );
+      setRemInstruction("");
+      setRemAt("");
+      setNavSection("reminders");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create reminder");
+    } finally {
+      setSavingReminder(false);
+    }
+  }
+
+  async function handleUpdateReminderStatus(
+    reminderId: string,
+    nextStatus: "scheduled" | "completed" | "cancelled",
+  ) {
+    setBusyActionId(reminderId);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/reminders/${reminderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not update reminder");
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              reminders: prev.reminders.map((r) =>
+                r.id === reminderId ? { ...r, status: nextStatus } : r,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update reminder");
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleToggleNeedStatus(need: DashboardNeed) {
+    const nextStatus = need.status === "open" ? "fulfilled" : "open";
+    setBusyActionId(need.id);
+    try {
+      const response = await fetch(`${API_URL}/dashboard/needs/${need.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not update item status");
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              needs: prev.needs.map((n) =>
+                n.id === need.id ? { ...n, status: nextStatus } : n,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update need");
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleResolveAlert(alertId: string) {
+    setBusyActionId(alertId);
+    try {
+      const response = await fetch(`${API_URL}/dashboard/alerts/${alertId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "resolved" }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not resolve alert");
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              alerts: prev.alerts.map((a) =>
+                a.id === alertId ? { ...a, status: "resolved" } : a,
+              ),
+            }
+          : prev,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resolve alert");
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  function toggleMoodDetails(key: string) {
+    setExpandedMoodIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  const latestCall = data?.calls[0] ?? null;
+  const latestMoodMeta =
+    latestCall?.mood !== null &&
+    latestCall?.mood !== undefined &&
+    MOOD_META[latestCall.mood]
+      ? MOOD_META[latestCall.mood]
+      : {
+          label: latestCall ? "unclear" : "ready",
+          accentText: "text-violet-700",
+          fallbackReason: "Complete a check-in call to see Saathi's mood interpretation.",
+        };
+
+  const activityRollup = useMemo(
+    () => deriveDynamicActivities(data?.calls ?? []),
+    [data?.calls],
+  );
+  const weeklyTracker = useMemo(() => deriveWeeklyTracker(data), [data]);
+
+  const completedCount = activityRollup.items.filter(
+    (item) => item.status === "completed",
+  ).length;
+  const dailyWorkPct =
+    activityRollup.items.length > 0
+      ? Math.round((completedCount / activityRollup.items.length) * 100)
+      : 0;
+
+  const openAlerts = (data?.alerts ?? []).filter((a) => a.status !== "resolved");
+  const recentFlagCalls = (data?.calls ?? []).filter(
+    (c) => c.red_flags.length > 0 || c.pain_sites.length > 0,
+  );
+  const hasAnySafetySignal = openAlerts.length > 0 || recentFlagCalls.length > 0;
+
+  const sleepGoodPct =
+    weeklyTracker.loggedSleepDays > 0
+      ? Math.round((weeklyTracker.goodSleepDays / weeklyTracker.loggedSleepDays) * 100)
+      : 0;
+
+  const q = searchQuery.trim().toLowerCase();
+
+  const visibleNeeds = (data?.needs ?? []).filter((n) => {
+    if (!showFulfilledNeeds && n.status === "fulfilled") return false;
+    if (needFilter === "urgent" && n.urgency !== "urgent") return false;
+    if (needFilter !== "all" && needFilter !== "urgent" && n.category !== needFilter)
+      return false;
+    if (q && !`${n.item} ${n.quote ?? ""} ${n.category}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const openNeedsCount = (data?.needs ?? []).filter((n) => n.status === "open").length;
+
+  const visibleReminders = (data?.reminders ?? []).filter((r) => {
+    if (!showPastReminders && r.status !== "scheduled") return false;
+    if (q && !`${r.instruction} ${r.category}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const scheduledRemindersCount = (data?.reminders ?? []).filter(
+    (r) => r.status === "scheduled",
+  ).length;
+
+  const filteredCalls = (data?.calls ?? []).filter((c) => {
+    if (!q) return true;
+    const text = `${c.summary ?? ""} ${c.mood_reason ?? ""} ${c.pain_sites.join(" ")} ${Object.values(c.evidence_quotes).join(" ")}`;
+    return text.toLowerCase().includes(q);
+  });
+
+  const filteredMemories = (data?.memories ?? []).filter((m) =>
+    q ? `${m.fact} ${m.type}`.toLowerCase().includes(q) : true,
+  );
+
+  const profileOptions =
+    elders.length > 0
+      ? elders
+      : data?.elder
+        ? [data.elder]
+        : [
+            {
+              id: "default-mummy",
+              name: elderName,
+              preferred_language: "Hinglish",
+              call_time: "10:00",
+              medicines: [],
+              interests: [],
+              family_contacts: [],
+              avatar_url: null,
+              phone: null,
+            },
+          ];
+
+  // Lime area chart geometry (inspired by "Weekly Progress" in uploaded Design 1)
+  const moodPoints = useMemo(() => {
+    const recent = [...(data?.calls ?? [])].slice(0, 7).reverse();
+    if (recent.length === 0) {
+      return [
+        { x: 10, y: 42 },
+        { x: 115, y: 36 },
+        { x: 220, y: 28 },
+      ];
+    }
+    if (recent.length === 1) {
+      const y = 66 - (((recent[0].mood ?? 4) - 1) / 4) * 50;
+      return [
+        { x: 10, y },
+        { x: 115, y },
+        { x: 220, y },
+      ];
+    }
+    return recent.map((c, idx) => ({
+      x: 10 + (idx / (recent.length - 1)) * 210,
+      y: 66 - (((c.mood ?? 3) - 1) / 4) * 50,
+    }));
+  }, [data?.calls]);
+
+  const limeLinePath = moodPoints
+    .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .join(" ");
+  const limeAreaPath = `${limeLinePath} L 220 74 L 10 74 Z`;
+
+  return (
+    <div className="min-h-screen bg-[#E4E6E9] pb-24 text-slate-900 md:p-4 lg:p-6">
+      {/* Main Rounded Workspace Frame with Obsidian Sidebar (Design 2 + 3) */}
+      <div className="mx-auto flex max-w-[1360px] overflow-hidden bg-[#F7F8FA] shadow-[0_24px_60px_rgba(15,23,42,0.12)] md:rounded-[30px] md:border md:border-slate-200/80">
+        {/* Bold Obsidian Left Navigation & Profile Sidebar */}
+        <aside className="hidden w-64 shrink-0 flex-col justify-between bg-[#0B0B0D] px-5 py-6 text-white md:flex">
+          <div>
+            {/* Active Elder Profile Section in Sidebar */}
+            <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <ElderAvatar
+                    name={data?.elder?.name ?? elderName}
+                    avatarUrl={data?.elder?.avatar_url}
+                    sizeClass="h-12 w-12 text-sm"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-serif text-base font-medium text-white">
+                      {data?.elder?.name ?? elderName}
+                    </p>
+                    <p className="text-[11px] text-neutral-400">
+                      {data?.elder
+                        ? `${data.elder.preferred_language} · ${data.elder.call_time}`
+                        : "Profile pending"}
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  title={`${openAlerts.length} active safety alerts`}
+                  className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-neutral-200"
+                >
+                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                    <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {openAlerts.length > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#FF5722] text-[10px] font-bold text-white">
+                      {openAlerts.length}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {data?.elder && (
+                <div className="mt-3 space-y-2 border-t border-white/10 pt-2.5 text-[11px]">
+                  {data.elder.medicines.length > 0 && (
+                    <div>
+                      <span className="text-neutral-500">Medicines:</span>{" "}
+                      <span className="text-neutral-200">
+                        {data.elder.medicines.join(", ")}
+                      </span>
+                    </div>
+                  )}
+                  {data.elder.interests.length > 0 && (
+                    <div>
+                      <span className="text-neutral-500">Interests:</span>{" "}
+                      <span className="text-neutral-300">
+                        {data.elder.interests.join(", ")}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="truncate text-neutral-300">
+                      {data.elder.phone ? `Tel: ${data.elder.phone}` : "No phone saved"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openDirectCallModal}
+                      className="shrink-0 font-semibold text-[#FF784F] hover:underline"
+                    >
+                      {data.elder.phone ? "Call / Edit" : "+ Add Phone"}
+                    </button>
+                  </div>
+                  <input
+                    ref={heroPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleHeroPhotoChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyActionId === "avatar"}
+                    onClick={() => heroPhotoInputRef.current?.click()}
+                    className="w-full rounded-xl bg-white/10 py-1.5 text-center text-[11px] font-semibold text-neutral-100 transition hover:bg-white/15"
+                  >
+                    {busyActionId === "avatar"
+                      ? "Saving photo..."
+                      : data.elder.avatar_url
+                        ? "Change Elder Photo"
+                        : "+ Add Elder Photo"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Search Input inside Sidebar */}
+            <div className="relative mt-4">
+              <svg
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" strokeLinecap="round" />
+              </svg>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search needs, calls..."
+                className="w-full rounded-xl border border-white/10 bg-white/10 py-2 pl-8 pr-3 text-xs text-white placeholder:text-neutral-400 focus:border-white/30 focus:outline-none"
+              />
+            </div>
+
+            <nav className="mt-6 space-y-2 text-sm">
+              {(
+                [
+                  ["home", "Home"],
+                  ["needs", `Needs (${openNeedsCount})`],
+                  ["reminders", `Reminders (${scheduledRemindersCount})`],
+                  ["calls", `Call History (${filteredCalls.length})`],
+                  ["memories", `Memories (${filteredMemories.length})`],
+                ] as const
+              ).map(([key, label]) => {
+                const active = navSection === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setNavSection(key)}
+                    className={`block w-full pb-1.5 text-left transition ${
+                      active
+                        ? "border-b border-white font-medium text-white"
+                        : "text-neutral-400 hover:text-neutral-100"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              <Link
+                href="/benchmark"
+                className="block w-full pt-1 text-left text-neutral-400 transition hover:text-neutral-100"
+              >
+                STT Benchmark
+              </Link>
+            </nav>
+
+            {/* Elder Switcher Inside Sidebar */}
+            <div className="mt-6 border-t border-white/10 pt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-neutral-500">
+                  Switch Elder
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowAddElder(true)}
+                  className="text-[11px] font-semibold text-neutral-300 hover:text-white"
+                >
+                  + Add
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {profileOptions.map((profile) => {
+                  const active =
+                    profile.name.toLowerCase() === elderName.toLowerCase();
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      onClick={() => {
+                        if (profile.name !== elderName) {
+                          setElderName(profile.name);
+                          setLoading(true);
+                          setError(null);
+                          setExpandedMoodIds({});
+                        }
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-xs transition ${
+                        active
+                          ? "bg-white/15 font-semibold text-white"
+                          : "text-neutral-400 hover:bg-white/5 hover:text-white"
+                      }`}
+                    >
+                      <ElderAvatar
+                        name={profile.name}
+                        avatarUrl={profile.avatar_url}
+                        sizeClass="h-6 w-6 text-[10px]"
+                      />
+                      <span className="truncate">{profile.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Sidebar Actions */}
+          <div className="flex items-center gap-2 border-t border-white/10 pt-4">
+            <button
+              type="button"
+              onClick={() => setShowAddElder(true)}
+              className="flex-1 rounded-full bg-white/10 py-2 text-xs font-semibold text-white transition hover:bg-white/20"
+            >
+              + Elder
+            </button>
+            <button
+              type="button"
+              onClick={refreshCurrent}
+              disabled={loading}
+              className="flex-1 rounded-full bg-white/10 py-2 text-xs font-medium text-neutral-200 transition hover:bg-white/20 disabled:opacity-50"
+            >
+              {loading ? "Syncing..." : "↻ Sync"}
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Light Bento Workspace */}
+        <div className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-6">
+          {/* Clean Top Bar: Start Check-in Call Only (plus mobile fallback selector) */}
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 md:hidden">
+              <select
+                aria-label="Elder profile"
+                value={elderName}
+                onChange={(e) => {
+                  setElderName(e.target.value);
+                  setLoading(true);
+                  setError(null);
+                  setExpandedMoodIds({});
+                }}
+                className="rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700"
+              >
+                {profileOptions.map((profile) => (
+                  <option key={profile.id} value={profile.name}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowAddElder(true)}
+                className="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+              >
+                + Add
+              </button>
+            </div>
+
+            <div className="hidden md:block">
+              <p className="text-xs font-medium text-slate-500">
+                Saathi Family Care · {data?.elder?.name ?? elderName}
+              </p>
+            </div>
+
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openDirectCallModal}
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-600/20 bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+              >
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                Call {data?.elder?.name ?? elderName}
+              </button>
+
+              <Link
+                href={`/?elder=${encodeURIComponent(elderName)}`}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0D] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-neutral-800"
+              >
+                Start AI Check-in
+              </Link>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+              {error}
+            </div>
+          )}
+
+          {/* Top Hero Row: Lavender Personalized Card (Design 1) + 3 Color-Blocked Cards (Design 2) */}
+          <div className="mb-5 grid gap-4 lg:grid-cols-12">
+            {/* Lavender Greeting & Mood Card (Design 1) */}
+            <section className="relative flex flex-col justify-between overflow-hidden rounded-[26px] bg-gradient-to-br from-[#DEC7FE] via-[#EADCFD] to-[#F3EAFF] p-5 sm:p-6 lg:col-span-6">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="rounded-full bg-[#0B0B0D] px-3 py-1 text-[11px] font-semibold text-white">
+                    {data?.elder?.preferred_language ?? "Hinglish"} · Daily{" "}
+                    {data?.elder?.call_time ?? "10:00"}
+                  </span>
+                </div>
+
+                {/* Big Elder Photo + Large Mood Emoji + Big Interactive Noor Companion */}
+                <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-1 flex-wrap items-center gap-3.5">
+                    <ElderAvatar
+                      name={data?.elder?.name ?? elderName}
+                      avatarUrl={data?.elder?.avatar_url}
+                      sizeClass="h-20 w-20 text-2xl"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => toggleMoodDetails("hero")}
+                      title="Click to see how Saathi interpreted this mood"
+                      className="inline-flex shrink-0 items-center justify-center transition hover:scale-105 focus:outline-none"
+                    >
+                      <NoorMoodEmoji
+                        mood={latestCall?.mood ?? null}
+                        sizeClass="h-20 w-20"
+                      />
+                    </button>
+
+                    <div className="min-w-[170px] flex-1">
+                      <h1 className="font-serif text-2xl font-medium leading-snug tracking-tight text-slate-900 sm:text-[26px]">
+                        Hello, {data?.elder?.name ?? elderName} is{" "}
+                        <span className={`italic ${latestMoodMeta.accentText}`}>
+                          {latestMoodMeta.label}
+                        </span>
+                      </h1>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-700/90">
+                        {latestCall?.summary ||
+                          "Complete a check-in call to generate live mood and wellness signals."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Large Interactive Companion Character beside Hero */}
+                  <div className="flex shrink-0 flex-col items-center rounded-3xl border border-white/80 bg-white/55 px-3 py-2.5 shadow-xs">
+                    <SaathiCompanion
+                      mood={latestCall?.mood ?? null}
+                      state="idle"
+                      elderName={elderName}
+                      sizeClass="h-32 w-32 sm:h-36 sm:w-36"
+                      onClick={() => toggleMoodDetails("hero")}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* White Metric Pills (Design 1) + Expandable Mood Explanation */}
+              <div className="mt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleMoodDetails("hero")}
+                      className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-white"
+                    >
+                      Confidence:{" "}
+                      {latestCall?.confidence !== null &&
+                      latestCall?.confidence !== undefined
+                        ? `${Math.round(latestCall.confidence * 100)}%`
+                        : "—"}
+                    </button>
+                    <span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs">
+                      Routine: {completedCount}/{activityRollup.items.length} Done
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleMoodDetails("hero")}
+                    aria-label="Toggle mood interpretation"
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-xs font-bold text-slate-800 shadow-2xs transition hover:scale-105"
+                  >
+                    {expandedMoodIds["hero"] ? "▲" : "↗"}
+                  </button>
+                </div>
+
+                {(expandedMoodIds["hero"] ?? true) && (
+                  <div className="rounded-2xl bg-white/90 p-3 text-xs text-slate-700 shadow-2xs">
+                    <p className="font-semibold text-slate-900">
+                      Mood Interpretation:
+                    </p>
+                    <p className="mt-0.5 leading-relaxed">
+                      {latestCall?.mood_reason || latestMoodMeta.fallbackReason}
+                    </p>
+                    {latestCall?.evidence_quotes.mood && (
+                      <p className="mt-1 border-l-2 border-violet-400 pl-2 italic text-slate-600">
+                        &ldquo;{latestCall.evidence_quotes.mood}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Right 6 Cols: 3 Color-Blocked Cards from Design 2 (Sand, Lemon, Tangerine) */}
+            <div className="grid gap-3 sm:grid-cols-3 lg:col-span-6">
+              {/* Warm Sand Card: Daily Work Trend */}
+              <div className="flex flex-col justify-between rounded-[24px] bg-[#E8E4DA] p-4">
+                <div>
+                  <p className="text-xs font-medium text-slate-600">Daily Work</p>
+                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                    {activityRollup.items.length > 0 ? `${dailyWorkPct}%` : "—"}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {completedCount}/{activityRollup.items.length} completed
+                  </p>
+                </div>
+                <div className="mt-5 flex h-14 items-end gap-1.5" aria-hidden="true">
+                  {[38, 62, 48, 86, 54, Math.max(25, dailyWorkPct), 72].map(
+                    (h, idx) => (
+                      <span
+                        key={idx}
+                        className="flex-1 rounded-full bg-[#CFC9BA]"
+                        style={{ height: `${h}%` }}
+                      />
+                    ),
+                  )}
+                </div>
+              </div>
+
+              {/* Butter Lemon Card: Weekly Sleep Quality */}
+              <div className="flex flex-col justify-between rounded-[24px] bg-[#F5F994] p-4">
+                <div>
+                  <p className="text-xs font-medium text-slate-700">Weekly Sleep</p>
+                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
+                    {weeklyTracker.loggedSleepDays > 0 ? `${sleepGoodPct}%` : "—"}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-700">
+                    {weeklyTracker.goodSleepDays}/{weeklyTracker.loggedSleepDays || 7} good nights
+                  </p>
+                </div>
+                <div className="mt-5 grid grid-cols-4 gap-1.5" aria-hidden="true">
+                  {Array.from({ length: 8 }).map((_, idx) => {
+                    const active =
+                      idx < Math.round((Math.max(12, sleepGoodPct) / 100) * 8);
+                    return (
+                      <span
+                        key={idx}
+                        className="h-5 w-5 rounded-full"
+                        style={{
+                          backgroundColor: active ? "#D2D85A" : "#E9EE79",
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Vibrant Tangerine Card: Red Flags & Needs Attention */}
+              <div className="flex flex-col justify-between rounded-[24px] bg-[#FA5520] p-4 text-white">
+                <div>
+                  <p className="text-xs font-medium text-orange-100">
+                    Alerts &amp; Needs
+                  </p>
+                  <p className="mt-2 text-3xl font-bold tracking-tight">
+                    {openAlerts.length + openNeedsCount}
+                  </p>
+                  <p className="mt-0.5 text-xs text-orange-100">
+                    {openAlerts.length} alerts · {openNeedsCount} needs
+                  </p>
+                </div>
+                <div className="mt-5 flex h-14 items-end gap-1.5" aria-hidden="true">
+                  {[24, 52, 76, 40, 88, 60, hasAnySafetySignal ? 92 : 30].map(
+                    (h, idx) => (
+                      <span
+                        key={idx}
+                        className="flex-1 rounded-full bg-white/30"
+                        style={{ height: `${h}%` }}
+                      />
+                    ),
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Middle Analytics Row (Design 1 Cards: Today's Plan + Weekly Progress Area + Skill Analytics + Segmented Routine Bar) */}
+          <div className="mb-5 grid gap-4 lg:grid-cols-12">
+            {/* Today's Plan & Segmented Indigo Progress Bar (Design 1) */}
+            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-5">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-serif text-lg font-medium text-slate-900">
+                    Today&apos;s Daily Work
+                  </h2>
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                    {activityRollup.scopeLabel}
+                  </span>
+                </div>
+
+                {activityRollup.items.length > 0 ? (
+                  <ul className="mt-3 space-y-2">
+                    {activityRollup.items.map((item) => {
+                      const isDone = item.status === "completed";
+                      return (
+                        <li
+                          key={`${item.activity}-${item.time_hint ?? ""}`}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                                isDone
+                                  ? "bg-[#FACC15] text-slate-900"
+                                  : item.status === "partial"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "border border-slate-300 bg-white text-slate-400"
+                              }`}
+                            >
+                              {isDone ? "✓" : item.status === "partial" ? "◐" : "○"}
+                            </span>
+                            <div className="min-w-0">
+                              <p
+                                className={`truncate font-medium ${
+                                  isDone
+                                    ? "text-slate-900"
+                                    : "text-slate-600"
+                                }`}
+                              >
+                                {item.activity}
+                              </p>
+                              {item.quote && (
+                                <p className="truncate text-[11px] italic text-slate-400">
+                                  &ldquo;{item.quote}&rdquo;
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[10px] font-semibold uppercase text-slate-400">
+                            {item.status}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="mt-3 text-xs text-slate-500">
+                    Daily routine tasks (sleep, eating, medicines, walk) appear here and replace older statuses automatically after each call.
+                  </p>
+                )}
+              </div>
+
+              {/* Segmented Indigo Pill Progress Bar ("Continue Learning" style from Design 1) */}
+              <div className="mt-5 border-t border-slate-100 pt-3.5">
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800">
+                    Daily Routine Completion
+                  </span>
+                  <span className="font-semibold text-[#2B3192]">
+                    {dailyWorkPct}% Complete
+                  </span>
+                </div>
+                <SegmentedIndigoProgress percent={dailyWorkPct} />
+              </div>
+            </section>
+
+            {/* Weekly Progress Lime Chart + Wellness Dot Analytics (Design 1) */}
+            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-4">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-serif text-lg font-medium text-slate-900">
+                    Weekly Progress &amp; Sleep
+                  </h2>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    7 days
+                  </span>
+                </div>
+
+                {/* Lime Green Gradient Area Sparkline (from Design 1) */}
+                <div className="mt-2.5 rounded-2xl bg-slate-50/70 p-2">
+                  <svg viewBox="0 0 230 80" className="h-24 w-full overflow-visible">
+                    <defs>
+                      <linearGradient id="limeFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#72E336" stopOpacity="0.65" />
+                        <stop offset="100%" stopColor="#72E336" stopOpacity="0.06" />
+                      </linearGradient>
+                    </defs>
+                    <path d={limeAreaPath} fill="url(#limeFill)" />
+                    <path
+                      d={limeLinePath}
+                      fill="none"
+                      stroke="#55C920"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </div>
+
+                <p className="mt-1.5 text-[11px] font-medium text-slate-600">
+                  {weeklyTracker.sleepHeadline}
+                </p>
+              </div>
+
+              {/* Horizontal Dot Analytics Rows ("Skill Analytics" style from Design 1) */}
+              <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3">
+                <HorizontalDotMatrix
+                  label="Sleep Quality (7d)"
+                  percent={sleepGoodPct}
+                  activeColor="#EC4899"
+                />
+                <HorizontalDotMatrix
+                  label="Medicine Adherence"
+                  percent={weeklyTracker.medsAdherencePct}
+                  activeColor="#8B5CF6"
+                />
+                <HorizontalDotMatrix
+                  label="Pain-Free Check-ins"
+                  percent={weeklyTracker.painFreePct}
+                  activeColor="#10B981"
+                />
+              </div>
+            </section>
+
+            {/* Weekly Pain Recovery + Whole Week Strip (Design 3 Insight Style) */}
+            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-3">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-serif text-lg font-medium text-slate-900">
+                    Pain &amp; Recovery
+                  </h2>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                      weeklyTracker.painStatus === "pain_free" ||
+                      weeklyTracker.painStatus === "recovering"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : weeklyTracker.painStatus === "ongoing"
+                          ? "bg-amber-50 text-amber-700"
+                          : "bg-rose-50 text-rose-700"
+                    }`}
+                  >
+                    {weeklyTracker.painStatus === "pain_free"
+                      ? "Pain-free"
+                      : weeklyTracker.painStatus === "recovering"
+                        ? "Recovering ✓"
+                        : weeklyTracker.painStatus === "ongoing"
+                          ? "Ongoing"
+                          : "New pain"}
+                  </span>
+                </div>
+
+                <p className="mt-2 text-xs leading-relaxed text-slate-700">
+                  {weeklyTracker.painHeadline}
+                </p>
+
+                {/* 7-Day Sleep Micro Strip */}
+                <div className="mt-3 grid grid-cols-7 gap-1">
+                  {weeklyTracker.sleepDays.map((day) => {
+                    const s = day.sleep?.toLowerCase() ?? "";
+                    const cls =
+                      s === "good"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : s === "disturbed"
+                          ? "bg-amber-100 text-amber-800"
+                          : s === "poor"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-slate-100 text-slate-400";
+                    return (
+                      <div
+                        key={day.dateKey}
+                        title={
+                          day.quote
+                            ? `${day.weekday}: "${day.quote}"`
+                            : `${day.weekday}: ${day.sleep ?? "No log"}`
+                        }
+                        className={`rounded-lg py-1.5 text-center text-[10px] font-semibold ${cls}`}
+                      >
+                        <div>{day.weekday[0]}</div>
+                        <div className="text-[9px] opacity-75">{day.dayNum}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-3 space-y-1.5 border-t border-slate-100 pt-3">
+                {weeklyTracker.painEntries.length > 0 ? (
+                  weeklyTracker.painEntries.slice(0, 2).map((entry) => (
+                    <div
+                      key={entry.callId}
+                      className="rounded-xl bg-slate-50 p-2 text-[11px]"
+                    >
+                      <span className="font-semibold text-slate-800">
+                        {entry.painSites.join(", ") || "Pain check"}
+                      </span>
+                      {entry.quote && (
+                        <p className="italic text-slate-500">&ldquo;{entry.quote}&rdquo;</p>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-slate-400">
+                    No pain updates recorded this week.
+                  </p>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* Bottom Section: Action Queue (Design 2 Pill Filter & Color Cards) + Reminder Call Scheduler */}
+          <div className="grid gap-4 lg:grid-cols-12">
+            {/* Left 7 Cols: Weekly Emergencies + Needs/Reminders/Calls/Memories */}
+            <div className="space-y-4 lg:col-span-7">
+              {/* Red Flags & Weekly Emergencies + Elder Notes */}
+              {(openAlerts.length > 0 || weeklyTracker.elderFamilyReminders.length > 0) && (
+                <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Red Flags, Weekly Emergencies &amp; Notes for Family
+                    </h2>
+                    <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
+                      {openAlerts.length} active
+                    </span>
+                  </div>
+
+                  <div className="mt-3 space-y-2">
+                    {openAlerts.map((alert) => (
+                      <div
+                        key={alert.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-rose-50/80 px-4 py-3 text-xs"
+                      >
+                        <div>
+                          <p className="font-semibold text-rose-950">
+                            {alert.message}
+                          </p>
+                          <p className="text-[11px] text-rose-700">
+                            Alert • {formatDateTime(alert.created_at)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyActionId === alert.id}
+                          onClick={() => handleResolveAlert(alert.id)}
+                          className="rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-slate-800 shadow-2xs hover:bg-slate-50"
+                        >
+                          {busyActionId === alert.id ? "..." : "Resolve"}
+                        </button>
+                      </div>
+                    ))}
+
+                    {weeklyTracker.elderFamilyReminders.slice(0, 3).map((note) => (
+                      <div
+                        key={note.id}
+                        className="flex items-center justify-between gap-2 rounded-2xl bg-[#EAE6DC]/70 px-4 py-2.5 text-xs"
+                      >
+                        <div>
+                          <p className="font-medium text-slate-900">{note.label}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatDateTime(note.date)}
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {note.kind}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Needs / Reminders / Call History / Memories Card (Design 2 Pill Filter Style) */}
+              <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["needs", `Needs (${openNeedsCount})`],
+                        ["reminders", `Reminders (${scheduledRemindersCount})`],
+                        ["calls", `Calls (${filteredCalls.length})`],
+                        ["memories", `Memories (${filteredMemories.length})`],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setNavSection(key)}
+                        className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                          navSection === key ||
+                          (navSection === "home" && key === "needs")
+                            ? "bg-[#0B0B0D] text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(navSection === "home" || navSection === "needs") && (
+                  <div className="mt-3">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ["all", "All"],
+                            ["urgent", "Urgent"],
+                            ["medicine", "💊 Medicines"],
+                            ["repair", "🔧 Repairs"],
+                            ["food_stock", "🛒 Food Stock"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setNeedFilter(key)}
+                            className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
+                              needFilter === key
+                                ? "bg-slate-900 text-white"
+                                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowFulfilledNeeds((v) => !v)}
+                        className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        {showFulfilledNeeds ? "Hide done" : "Show done"}
+                      </button>
+                    </div>
+
+                    {visibleNeeds.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {visibleNeeds.map((need) => {
+                          const cat =
+                            NEED_CATEGORY_META[need.category] ?? NEED_CATEGORY_META.other;
+                          const isDone = need.status === "fulfilled";
+                          const cardBg = isDone
+                            ? "bg-slate-50 opacity-60"
+                            : need.urgency === "urgent"
+                              ? "bg-[#FA5520] text-white"
+                              : cat.cardBg;
+
+                          return (
+                            <div
+                              key={need.id}
+                              className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 text-xs ${cardBg}`}
+                            >
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-sm">
+                                    {cat.icon} {need.item}
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      need.urgency === "urgent" && !isDone
+                                        ? "bg-white/20 text-white"
+                                        : "bg-white/80 text-slate-700"
+                                    }`}
+                                  >
+                                    {cat.label}
+                                  </span>
+                                </div>
+                                {need.quote && (
+                                  <p
+                                    className={`mt-1 italic ${
+                                      need.urgency === "urgent" && !isDone
+                                        ? "text-orange-100"
+                                        : "text-slate-600"
+                                    }`}
+                                  >
+                                    &ldquo;{need.quote}&rdquo;
+                                  </p>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={busyActionId === need.id}
+                                onClick={() => handleToggleNeedStatus(need)}
+                                className="rounded-full bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-900 shadow-2xs transition hover:bg-slate-50"
+                              >
+                                {busyActionId === need.id
+                                  ? "..."
+                                  : isDone
+                                    ? "Reopen"
+                                    : "Mark Done ↗"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="py-4 text-xs text-slate-500">
+                        No open medicine, repair, or food stock requests right now.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {navSection === "reminders" && (
+                  <div className="mt-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs text-slate-500">
+                        Scheduled instructions Saathi weaves into calls
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPastReminders((v) => !v)}
+                        className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        {showPastReminders ? "Hide completed" : "Show completed"}
+                      </button>
+                    </div>
+                    {visibleReminders.length > 0 ? (
+                      <div className="space-y-2">
+                        {visibleReminders.map((rem) => {
+                          const meta =
+                            REMINDER_CATEGORY_META[rem.category] ??
+                            REMINDER_CATEGORY_META.routine;
+                          const isScheduled = rem.status === "scheduled";
+                          return (
+                            <div
+                              key={rem.id}
+                              className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 text-xs ${
+                                !isScheduled ? "opacity-60" : ""
+                              }`}
+                            >
+                              <div>
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.chipClass}`}
+                                  >
+                                    {meta.icon} {meta.label}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {rem.recurrence === "daily" ? "Daily" : "One-time"}
+                                    {rem.remind_at
+                                      ? ` • ⏰ ${formatDateTime(rem.remind_at)}`
+                                      : ""}
+                                  </span>
+                                </div>
+                                <p
+                                  className={`mt-1 font-medium ${
+                                    !isScheduled
+                                      ? "line-through text-slate-400"
+                                      : "text-slate-900"
+                                  }`}
+                                >
+                                  {rem.instruction}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {isScheduled ? (
+                                  <>
+                                    <Link
+                                      href={`/?elder=${encodeURIComponent(elderName)}`}
+                                      className="rounded-full bg-[#0B0B0D] px-3 py-1 text-[11px] font-semibold text-white"
+                                    >
+                                      Call Now
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      disabled={busyActionId === rem.id}
+                                      onClick={() =>
+                                        handleUpdateReminderStatus(rem.id, "completed")
+                                      }
+                                      className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-700"
+                                    >
+                                      Done
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyActionId === rem.id}
+                                    onClick={() =>
+                                      handleUpdateReminderStatus(rem.id, "scheduled")
+                                    }
+                                    className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] text-slate-600"
+                                  >
+                                    Re-enable
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="py-4 text-xs text-slate-500">
+                        No active reminders scheduled. Add one on the right panel!
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {navSection === "calls" && (
+                  <div className="mt-3 space-y-2.5">
+                    {filteredCalls.length > 0 ? (
+                      filteredCalls.map((call) => {
+                        const quotes = Object.entries(call.evidence_quotes).filter(
+                          ([, qVal]) => Boolean(qVal),
+                        );
+                        const moodInfo =
+                          call.mood !== null && MOOD_META[call.mood]
+                            ? MOOD_META[call.mood]
+                            : null;
+                        return (
+                          <article
+                            key={call.id}
+                            className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium text-slate-500">
+                                {formatDateTime(call.started_at)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleMoodDetails(call.id)}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white py-0.5 pl-1 pr-2.5 font-semibold text-slate-800"
+                              >
+                                <NoorMoodEmoji mood={call.mood} sizeClass="h-5 w-5" />
+                                <span>
+                                  {moodInfo ? `${call.mood}/5` : "Mood —"} ▼
+                                </span>
+                              </button>
+                            </div>
+                            {expandedMoodIds[call.id] && (
+                              <p className="mt-2 rounded-xl bg-white p-2.5 text-[11px] text-slate-600">
+                                {call.mood_reason ||
+                                  moodInfo?.fallbackReason ||
+                                  "No mood details recorded."}
+                              </p>
+                            )}
+                            <p className="mt-2 text-slate-800">
+                              {call.summary || "No summary recorded."}
+                            </p>
+                            <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-slate-600">
+                              <span className="rounded-md bg-white px-2 py-0.5">
+                                💊 Meds: <strong>{call.meds_taken ?? "—"}</strong>
+                              </span>
+                              <span className="rounded-md bg-white px-2 py-0.5">
+                                😴 Sleep: <strong>{call.sleep ?? "—"}</strong>
+                              </span>
+                              <span className="rounded-md bg-white px-2 py-0.5">
+                                🍽️ Meals: <strong>{call.meals ?? "—"}</strong>
+                              </span>
+                            </div>
+                            {quotes.length > 0 && (
+                              <div className="mt-2 border-t border-slate-200/70 pt-2 text-[11px] text-slate-500">
+                                {quotes.map(([k, qVal]) => (
+                                  <span key={k} className="mr-3">
+                                    <strong className="capitalize">{k}:</strong> &ldquo;
+                                    {qVal}&rdquo;
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })
+                    ) : (
+                      <p className="py-4 text-xs text-slate-500">
+                        No calls recorded yet.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {navSection === "memories" && (
+                  <div className="mt-3 space-y-2">
+                    {filteredMemories.length > 0 ? (
+                      filteredMemories.map((memory) => (
+                        <div
+                          key={memory.id}
+                          className="flex items-start justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-xs"
+                        >
+                          <div>
+                            <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-violet-900">
+                              {memory.type}
+                            </span>
+                            <p className="mt-1 text-slate-800">{memory.fact}</p>
+                          </div>
+                          <span className="shrink-0 text-[10px] text-slate-400">
+                            {formatDateTime(memory.last_confirmed)}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="py-4 text-xs text-slate-500">
+                        No active memories yet.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Right 5 Cols: Set Reminder Call Scheduler */}
+            <div className="space-y-4 lg:col-span-5">
+              <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-serif text-lg font-medium text-slate-900">
+                      Set Reminder Call &amp; Instructions
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Remind {elderName} about medicines, walking, or family tasks
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-[#F5F994] px-2.5 py-0.5 text-[11px] font-semibold text-slate-900">
+                    {scheduledRemindersCount} active
+                  </span>
+                </div>
+
+                <form onSubmit={handleCreateReminder} className="mt-3.5 space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_REMINDER_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setRemCategory(preset.category);
+                          setRemInstruction(preset.text);
+                        }}
+                        className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={remInstruction}
+                    onChange={(e) => setRemInstruction(e.target.value)}
+                    placeholder={`e.g. "Remind ${elderName} to take her evening meds & go for a walk"`}
+                    className="w-full rounded-2xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-xs text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+                    required
+                  />
+
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <select
+                      aria-label="Reminder category"
+                      value={remCategory}
+                      onChange={(e) =>
+                        setRemCategory(e.target.value as ReminderCategory)
+                      }
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    >
+                      <option value="medicine">💊 Medicine</option>
+                      <option value="walk">🚶 Walk</option>
+                      <option value="meal">🍽️ Meal</option>
+                      <option value="appointment">🩺 Doctor</option>
+                      <option value="routine">🔔 Routine</option>
+                    </select>
+
+                    <input
+                      type="datetime-local"
+                      aria-label="Reminder call date and time"
+                      value={remAt}
+                      onChange={(e) => setRemAt(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    />
+
+                    <select
+                      aria-label="Reminder frequency"
+                      value={remRecurrence}
+                      onChange={(e) =>
+                        setRemRecurrence(e.target.value as "once" | "daily")
+                      }
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    >
+                      <option value="once">One-time</option>
+                      <option value="daily">Daily</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingReminder || !remInstruction.trim()}
+                    className="w-full rounded-full bg-[#0B0B0D] py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {savingReminder ? "Scheduling..." : "Schedule Reminder Call"}
+                  </button>
+                </form>
+
+                {/* Preview of upcoming reminders */}
+                {visibleReminders.length > 0 && (
+                  <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      Next up for {elderName}
+                    </p>
+                    {visibleReminders.slice(0, 3).map((rem) => (
+                      <div
+                        key={`preview-${rem.id}`}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                      >
+                        <span className="truncate font-medium text-slate-800">
+                          {REMINDER_CATEGORY_META[rem.category]?.icon} {rem.instruction}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateReminderStatus(rem.id, "completed")}
+                          className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 shadow-2xs"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Floating Dock (clean vector icons + centered call button) */}
+      <nav className="fixed inset-x-4 bottom-3 z-40 flex items-center justify-around rounded-full border border-slate-200 bg-white/95 px-4 py-2 shadow-xl backdrop-blur-md md:hidden">
+        <button
+          type="button"
+          onClick={() => setNavSection("home")}
+          aria-label="Home"
+          className={`flex h-10 w-10 items-center justify-center rounded-full ${
+            navSection === "home" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          }`}
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1v-9.5Z" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={() => setNavSection("needs")}
+          aria-label="Needs"
+          className={`flex h-10 w-10 items-center justify-center rounded-full ${
+            navSection === "needs" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          }`}
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 6h18M16 10a4 4 0 0 1-8 0" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <Link
+          href={`/?elder=${encodeURIComponent(elderName)}`}
+          aria-label="Start Check-in Call"
+          className="flex h-12 w-12 -translate-y-2 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B4A] to-[#FA5520] text-white shadow-lg"
+        >
+          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Link>
+        <button
+          type="button"
+          onClick={() => setNavSection("reminders")}
+          aria-label="Reminders"
+          className={`flex h-10 w-10 items-center justify-center rounded-full ${
+            navSection === "reminders" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          }`}
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={() => setNavSection("calls")}
+          aria-label="Calls"
+          className={`flex h-10 w-10 items-center justify-center rounded-full ${
+            navSection === "calls" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          }`}
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </nav>
+
+      {/* Add New Elder Profile Modal */}
+      {showAddElder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-lg font-bold text-slate-900">
+                Add Loved One&apos;s Profile
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddElder(false)}
+                className="rounded-lg px-2 py-1 text-sm text-slate-500 hover:bg-slate-100"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateElder} className="mt-4 space-y-4">
+              <div className="flex items-center gap-4">
+                <ElderAvatar
+                  name={newName || "New"}
+                  avatarUrl={newAvatarUrl}
+                  sizeClass="h-16 w-16 text-lg"
+                />
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Profile Photo (optional)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleNewModalPhotoChange}
+                    className="mt-1 text-xs text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-800 hover:file:bg-slate-200"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Name / How Saathi addresses them *
+                  </label>
+                  <input
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="e.g. Papa, Dadi, Nani"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Preferred Language
+                  </label>
+                  <select
+                    value={newLanguage}
+                    onChange={(e) => setNewLanguage(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="Hinglish">Hinglish</option>
+                    <option value="Hindi">Hindi</option>
+                    <option value="English">English</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Daily Call Time
+                  </label>
+                  <input
+                    type="time"
+                    value={newCallTime}
+                    onChange={(e) => setNewCallTime(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Your Name
+                  </label>
+                  <input
+                    type="text"
+                    value={newContactName}
+                    onChange={(e) => setNewContactName(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Relation
+                  </label>
+                  <input
+                    type="text"
+                    value={newContactRelation}
+                    onChange={(e) => setNewContactRelation(e.target.value)}
+                    placeholder="son, daughter"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600">
+                  Elder&apos;s Phone / WhatsApp Number (optional)
+                </label>
+                <input
+                  type="tel"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  placeholder="e.g. +91 9876543210"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600">
+                  Daily Medicines (comma separated)
+                </label>
+                <input
+                  type="text"
+                  value={newMedicines}
+                  onChange={(e) => setNewMedicines(e.target.value)}
+                  placeholder="e.g. BP tablet (morning), Thyroid pill"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600">
+                  Interests &amp; Conversation Topics (comma separated)
+                </label>
+                <input
+                  type="text"
+                  value={newInterests}
+                  onChange={(e) => setNewInterests(e.target.value)}
+                  placeholder="e.g. Old Hindi songs, Gardening, Cricket"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddElder(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingElder || !newName.trim()}
+                  className="rounded-xl bg-[#0B0B0D] px-4 py-2 text-sm font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                >
+                  {savingElder ? "Saving..." : "Create Profile"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Direct Family Call Modal */}
+      {showCallModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <ElderAvatar
+                  name={data?.elder?.name ?? elderName}
+                  avatarUrl={data?.elder?.avatar_url}
+                  sizeClass="h-11 w-11 text-sm"
+                />
+                <div>
+                  <h2 className="font-serif text-lg font-medium text-slate-900">
+                    Call {data?.elder?.name ?? elderName} Directly
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Place a personal phone, FaceTime, or WhatsApp call
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCallModal(false)}
+                className="rounded-lg px-2 py-1 text-sm text-slate-500 hover:bg-slate-100"
+              >
+                ✕
+              </button>
+            </div>
+
+            {data?.elder && (
+              <form onSubmit={handleSaveElderPhone} className="mt-4 space-y-2">
+                <label className="block text-xs font-medium text-slate-600">
+                  Elder&apos;s Phone Number (include country code for WhatsApp, e.g. +91...)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="tel"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="+91 9876543210"
+                    className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingPhone}
+                    className="rounded-xl bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {savingPhone ? "Saving..." : "Save"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {(() => {
+              const rawPhone = (phoneInput || data?.elder?.phone || "").trim();
+              const cleanTel = rawPhone.replace(/[^\d+]/g, "");
+              const waDigits = rawPhone.replace(/\D/g, "");
+              const hasPhone = cleanTel.length >= 6;
+
+              return (
+                <div className="mt-5 space-y-2.5">
+                  {hasPhone ? (
+                    <>
+                      <a
+                        href={`tel:${cleanTel}`}
+                        className="flex w-full items-center justify-between rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                      >
+                        <span>Phone / Cellular Call</span>
+                        <span className="text-xs opacity-90">{rawPhone} ↗</span>
+                      </a>
+
+                      <a
+                        href={`https://wa.me/${waDigits}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex w-full items-center justify-between rounded-2xl bg-[#25D366]/15 px-4 py-3 text-sm font-semibold text-emerald-950 transition hover:bg-[#25D366]/25"
+                      >
+                        <span>WhatsApp Call / Message</span>
+                        <span className="text-xs text-emerald-800">Open WhatsApp ↗</span>
+                      </a>
+
+                      <a
+                        href={`facetime-audio:${cleanTel}`}
+                        className="flex w-full items-center justify-between rounded-2xl bg-slate-100 px-4 py-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-200"
+                      >
+                        <span>FaceTime Audio (Apple)</span>
+                        <span className="text-xs text-slate-500">Launch ↗</span>
+                      </a>
+                    </>
+                  ) : (
+                    <p className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
+                      Enter and save {elderName}&apos;s phone number above to unlock 1-tap Phone, WhatsApp, and FaceTime calling.
+                    </p>
+                  )}
+
+                  <div className="border-t border-slate-100 pt-3">
+                    <Link
+                      href={`/?elder=${encodeURIComponent(elderName)}`}
+                      className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-[#FAF9F5] px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    >
+                      <span>Start Automated AI Check-in (Noor)</span>
+                      <span>→</span>
+                    </Link>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

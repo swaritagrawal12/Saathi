@@ -7,6 +7,9 @@ def test_build_system_prompt_defaults() -> None:
     assert "Namaste Mummy, Saathi here, your daily AI friend" in prompt
     assert "daily AI friend" in prompt
     assert "under 15 words" in prompt
+    assert "feminine self-reference grammar" in prompt
+    assert "rahi hoon" in prompt
+    assert "aapki Saathi" in prompt
     assert "Never give medical advice or a diagnosis" in prompt
     assert "112" in prompt
     assert "No prior calls yet." in prompt

@@ -1,6 +1,7 @@
 from dataclasses import dataclass, replace
 import json
 from typing import Any, Protocol
+from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
@@ -13,6 +14,14 @@ from app.memory.embeddings import EmbeddingClient, format_vector
 def estimate_tokens(text: str) -> int:
     """Approximate token count (~4 characters per token for English/Hinglish)."""
     return max(1, (len(text) + 3) // 4)
+
+
+def _is_valid_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 def trim_memory_pack_to_budget(
@@ -178,6 +187,18 @@ class PostgresMemoryStore:
             ).fetchall()
             recent_summaries = [row["summary"] for row in summary_rows]
 
+            reminder_rows = conn.execute(
+                """
+                select instruction, category
+                from public.elder_reminders
+                where elder_id = %s
+                  and status = 'scheduled'
+                order by remind_at asc nulls last, created_at desc
+                limit 5
+                """,
+                (elder_id,),
+            ).fetchall()
+
             followup_rows = conn.execute(
                 """
                 select fact
@@ -190,7 +211,10 @@ class PostgresMemoryStore:
                 """,
                 (elder_id,),
             ).fetchall()
-            open_followups = [row["fact"] for row in followup_rows]
+            open_followups = [
+                f"Family reminder ({row['category']}): {row['instruction']}"
+                for row in reminder_rows
+            ] + [row["fact"] for row in followup_rows]
 
             if query_embedding is not None:
                 vec_literal = format_vector(query_embedding)
@@ -345,27 +369,87 @@ class PostgresMemoryStore:
             conn.execute(
                 """
                 insert into public.call_signals (
-                  call_id, elder_id, mood, sleep, meals, meds_taken,
-                  pain_sites, confusion_markers, red_flags, evidence_quotes, confidence
+                  call_id, elder_id, mood, mood_reason, sleep, meals, meds_taken,
+                  pain_sites, confusion_markers, red_flags, daily_activities, elder_needs,
+                  evidence_quotes, confidence
                 )
-                values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s)
+                values (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s)
                 """,
                 (
                     call_id,
                     elder_id,
                     extraction.mood,
+                    extraction.mood_reason,
                     extraction.sleep,
                     extraction.meals,
                     extraction.meds_taken,
                     json.dumps(extraction.pain_sites),
                     json.dumps(extraction.confusion_markers),
                     json.dumps(extraction.red_flags),
+                    json.dumps([a.model_dump() for a in extraction.daily_activities]),
+                    json.dumps([n.model_dump() for n in extraction.elder_needs]),
                     json.dumps(extraction.evidence_quotes.model_dump(exclude_none=True)),
                     extraction.confidence,
                 ),
             )
 
+            if extraction.red_flags:
+                alert_message = "; ".join(extraction.red_flags)
+                conn.execute(
+                    """
+                    insert into public.alerts (
+                      elder_id, type, severity, message, evidence_call_ids, status
+                    )
+                    values (%s, 'red_flag', 'critical', %s, array[%s::uuid], 'open')
+                    """,
+                    (elder_id, alert_message, call_id),
+                )
+
+            for need in extraction.elder_needs:
+                existing_need = conn.execute(
+                    """
+                    select id
+                    from public.elder_needs
+                    where elder_id = %s
+                      and status = 'open'
+                      and lower(item) = lower(%s)
+                    limit 1
+                    """,
+                    (elder_id, need.item.strip()),
+                ).fetchone()
+                if existing_need:
+                    conn.execute(
+                        """
+                        update public.elder_needs
+                        set call_id = %s,
+                            category = %s,
+                            urgency = %s,
+                            quote = coalesce(%s, quote),
+                            updated_at = now()
+                        where id = %s
+                        """,
+                        (call_id, need.category, need.urgency, need.quote, existing_need["id"]),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        insert into public.elder_needs (
+                          elder_id, call_id, item, category, urgency, quote, status
+                        )
+                        values (%s, %s, %s, %s, %s, %s, 'open')
+                        """,
+                        (
+                            elder_id,
+                            call_id,
+                            need.item.strip(),
+                            need.category,
+                            need.urgency,
+                            need.quote,
+                        ),
+                    )
+
             for fact in extraction.closed_followups:
+                cleaned = fact.strip()
                 conn.execute(
                     """
                     update public.memories
@@ -375,7 +459,20 @@ class PostgresMemoryStore:
                       and status = 'open'
                       and lower(fact) = lower(%s)
                     """,
-                    (elder_id, fact.strip()),
+                    (elder_id, cleaned),
+                )
+                # Strip 'Family reminder (cat): ' prefix when matching one-time scheduled reminders
+                reminder_text = cleaned.split(": ", 1)[1] if cleaned.lower().startswith("family reminder (") and ": " in cleaned else cleaned
+                conn.execute(
+                    """
+                    update public.elder_reminders
+                    set status = 'completed', updated_at = now()
+                    where elder_id = %s
+                      and status = 'scheduled'
+                      and recurrence = 'once'
+                      and lower(instruction) = lower(%s)
+                    """,
+                    (elder_id, reminder_text),
                 )
 
             for mem in extraction.new_memories:
@@ -400,15 +497,32 @@ class PostgresMemoryStore:
         with self._connect() as conn:
             elder = conn.execute(
                 """
-                select id::text as id, name, preferred_language, call_time, medicines, interests, family_contacts
+                select
+                  id::text as id,
+                  name,
+                  preferred_language,
+                  call_time,
+                  medicines,
+                  interests,
+                  family_contacts,
+                  avatar_url,
+                  phone
                 from public.elders
                 where lower(name) = lower(%s)
+                order by created_at asc
                 limit 1
                 """,
                 (elder_name,),
             ).fetchone()
             if not elder:
-                return {"elder": None, "calls": [], "memories": [], "alerts": []}
+                return {
+                    "elder": None,
+                    "calls": [],
+                    "memories": [],
+                    "alerts": [],
+                    "needs": [],
+                    "reminders": [],
+                }
 
             calls = conn.execute(
                 """
@@ -419,13 +533,16 @@ class PostgresMemoryStore:
                   c.summary,
                   c.status,
                   s.mood,
+                  s.mood_reason,
                   s.sleep,
                   s.meals,
                   s.meds_taken,
-                  s.pain_sites,
-                  s.confusion_markers,
-                  s.red_flags,
-                  s.evidence_quotes,
+                  coalesce(s.pain_sites, '[]'::jsonb) as pain_sites,
+                  coalesce(s.confusion_markers, '[]'::jsonb) as confusion_markers,
+                  coalesce(s.red_flags, '[]'::jsonb) as red_flags,
+                  coalesce(s.daily_activities, '[]'::jsonb) as daily_activities,
+                  coalesce(s.elder_needs, '[]'::jsonb) as elder_needs,
+                  coalesce(s.evidence_quotes, '{}'::jsonb) as evidence_quotes,
                   s.confidence
                 from public.calls c
                 left join public.call_signals s on s.call_id = c.id
@@ -452,8 +569,51 @@ class PostgresMemoryStore:
                 select id::text as id, type, severity, message, status, created_at
                 from public.alerts
                 where elder_id = %s
-                order by created_at desc
-                limit 10
+                order by case when status = 'open' then 0 else 1 end, created_at desc
+                limit 15
+                """,
+                (elder["id"],),
+            ).fetchall()
+
+            needs = conn.execute(
+                """
+                select
+                  id::text as id,
+                  call_id::text as call_id,
+                  item,
+                  category,
+                  urgency,
+                  quote,
+                  status,
+                  created_at,
+                  updated_at
+                from public.elder_needs
+                where elder_id = %s
+                order by case when status = 'open' then 0 else 1 end,
+                         case when urgency = 'urgent' then 0 else 1 end,
+                         created_at desc
+                limit 30
+                """,
+                (elder["id"],),
+            ).fetchall()
+
+            reminders = conn.execute(
+                """
+                select
+                  id::text as id,
+                  instruction,
+                  category,
+                  remind_at,
+                  recurrence,
+                  status,
+                  created_at,
+                  updated_at
+                from public.elder_reminders
+                where elder_id = %s
+                order by case when status = 'scheduled' then 0 else 1 end,
+                         remind_at asc nulls last,
+                         created_at desc
+                limit 25
                 """,
                 (elder["id"],),
             ).fetchall()
@@ -463,4 +623,217 @@ class PostgresMemoryStore:
                 "calls": calls,
                 "memories": memories,
                 "alerts": alerts,
+                "needs": needs,
+                "reminders": reminders,
             }
+
+    def list_elders(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            return conn.execute(
+                """
+                select
+                  id::text as id,
+                  name,
+                  preferred_language,
+                  call_time,
+                  medicines,
+                  interests,
+                  family_contacts,
+                  avatar_url,
+                  phone
+                from public.elders
+                order by created_at asc
+                """
+            ).fetchall()
+
+    def create_elder(
+        self,
+        *,
+        name: str,
+        preferred_language: str = "Hinglish",
+        call_time: str = "10:00",
+        medicines: list[str] | None = None,
+        interests: list[str] | None = None,
+        family_contacts: list[dict[str, Any]] | None = None,
+        avatar_url: str | None = None,
+        phone: str | None = None,
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Elder profile name cannot be blank.")
+        clean_phone = phone.strip() if phone and phone.strip() else None
+        with self._connect() as conn:
+            existing = conn.execute(
+                "select id from public.elders where lower(name) = lower(%s) limit 1",
+                (clean_name,),
+            ).fetchone()
+            if existing:
+                raise ValueError(f"Profile '{clean_name}' already exists.")
+
+            row = conn.execute(
+                """
+                insert into public.elders (
+                  name, preferred_language, call_time, medicines, interests,
+                  family_contacts, avatar_url, phone, consent_date
+                )
+                values (%s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, now())
+                returning
+                  id::text as id,
+                  name,
+                  preferred_language,
+                  call_time,
+                  medicines,
+                  interests,
+                  family_contacts,
+                  avatar_url,
+                  phone
+                """,
+                (
+                    clean_name,
+                    preferred_language,
+                    call_time,
+                    json.dumps(medicines or []),
+                    json.dumps(interests or []),
+                    json.dumps(family_contacts or []),
+                    avatar_url,
+                    clean_phone,
+                ),
+            ).fetchone()
+            conn.commit()
+            return row
+
+    def update_elder_profile(
+        self,
+        *,
+        elder_id: str,
+        avatar_url: str | None = None,
+        preferred_language: str | None = None,
+        call_time: str | None = None,
+        medicines: list[str] | None = None,
+        interests: list[str] | None = None,
+        phone: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not _is_valid_uuid(elder_id):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                update public.elders
+                set
+                  avatar_url = coalesce(%s, avatar_url),
+                  preferred_language = coalesce(%s, preferred_language),
+                  call_time = coalesce(%s, call_time),
+                  medicines = coalesce(%s::jsonb, medicines),
+                  interests = coalesce(%s::jsonb, interests),
+                  phone = case when %s is not null then nullif(trim(%s), '') else phone end
+                where id = %s::uuid
+                returning
+                  id::text as id,
+                  name,
+                  preferred_language,
+                  call_time,
+                  medicines,
+                  interests,
+                  family_contacts,
+                  avatar_url,
+                  phone
+                """,
+                (
+                    avatar_url,
+                    preferred_language,
+                    call_time,
+                    json.dumps(medicines) if medicines is not None else None,
+                    json.dumps(interests) if interests is not None else None,
+                    phone,
+                    phone,
+                    elder_id,
+                ),
+            ).fetchone()
+            conn.commit()
+            return row
+
+    def create_reminder(
+        self,
+        *,
+        elder_name: str,
+        instruction: str,
+        category: str = "routine",
+        remind_at: Any | None = None,
+        recurrence: str = "once",
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            elder = conn.execute(
+                "select id from public.elders where lower(name) = lower(%s) order by created_at asc limit 1",
+                (elder_name.strip(),),
+            ).fetchone()
+            if not elder:
+                return None
+
+            row = conn.execute(
+                """
+                insert into public.elder_reminders (
+                  elder_id, instruction, category, remind_at, recurrence, status
+                )
+                values (%s, %s, %s, %s, %s, 'scheduled')
+                returning
+                  id::text as id,
+                  instruction,
+                  category,
+                  remind_at,
+                  recurrence,
+                  status,
+                  created_at,
+                  updated_at
+                """,
+                (elder["id"], instruction.strip(), category, remind_at, recurrence),
+            ).fetchone()
+            conn.commit()
+            return row
+
+    def update_reminder_status(self, *, reminder_id: str, status: str) -> bool:
+        if not _is_valid_uuid(reminder_id):
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                update public.elder_reminders
+                set status = %s, updated_at = now()
+                where id = %s::uuid
+                returning id
+                """,
+                (status, reminder_id),
+            ).fetchone()
+            conn.commit()
+            return row is not None
+
+    def update_need_status(self, *, need_id: str, status: str) -> bool:
+        if not _is_valid_uuid(need_id):
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                update public.elder_needs
+                set status = %s, updated_at = now()
+                where id = %s::uuid
+                returning id
+                """,
+                (status, need_id),
+            ).fetchone()
+            conn.commit()
+            return row is not None
+
+    def update_alert_status(self, *, alert_id: str, status: str) -> bool:
+        if not _is_valid_uuid(alert_id):
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                update public.alerts
+                set status = %s
+                where id = %s::uuid
+                returning id
+                """,
+                (status, alert_id),
+            ).fetchone()
+            conn.commit()
+            return row is not None
