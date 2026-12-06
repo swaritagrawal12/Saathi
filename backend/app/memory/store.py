@@ -6,7 +6,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.agent.prompt import ElderProfile, MemoryPack, build_system_prompt
-from app.memory.embeddings import format_vector
+from app.extractor.schema import CallExtraction
+from app.memory.embeddings import EmbeddingClient, format_vector
 
 
 def estimate_tokens(text: str) -> int:
@@ -92,6 +93,19 @@ class MemoryStore(Protocol):
 
     def close_followup(self, memory_id: str) -> None:
         """Mark an open follow-up memory as closed once addressed."""
+        ...
+
+    def save_call_extraction(
+        self,
+        *,
+        elder_name: str,
+        family_contact_name: str,
+        transcript: list[dict[str, str]],
+        duration_seconds: int | None,
+        extraction: CallExtraction,
+        embedder: EmbeddingClient | None = None,
+    ) -> str | None:
+        """Persist call, extracted signals, closed follow-ups, and new memories."""
         ...
 
 
@@ -288,3 +302,165 @@ class PostgresMemoryStore:
                 (format_vector(embedding), memory_id),
             )
             conn.commit()
+
+    def save_call_extraction(
+        self,
+        *,
+        elder_name: str,
+        family_contact_name: str = "Swarit",
+        transcript: list[dict[str, str]],
+        duration_seconds: int | None,
+        extraction: CallExtraction,
+        embedder: EmbeddingClient | None = None,
+    ) -> str | None:
+        with self._connect() as conn:
+            elder = conn.execute(
+                "select id from public.elders where lower(name) = lower(%s) limit 1",
+                (elder_name,),
+            ).fetchone()
+            if not elder:
+                elder = conn.execute(
+                    """
+                    insert into public.elders (name, family_contacts, consent_date)
+                    values (%s, %s::jsonb, now())
+                    returning id
+                    """,
+                    (
+                        elder_name,
+                        json.dumps([{"name": family_contact_name, "relation": "family"}]),
+                    ),
+                ).fetchone()
+
+            elder_id = elder["id"]
+            call_row = conn.execute(
+                """
+                insert into public.calls (elder_id, duration_seconds, transcript, summary, status)
+                values (%s, %s, %s::jsonb, %s, 'done')
+                returning id::text as id
+                """,
+                (elder_id, duration_seconds, json.dumps(transcript), extraction.summary),
+            ).fetchone()
+            call_id = call_row["id"]
+
+            conn.execute(
+                """
+                insert into public.call_signals (
+                  call_id, elder_id, mood, sleep, meals, meds_taken,
+                  pain_sites, confusion_markers, red_flags, evidence_quotes, confidence
+                )
+                values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s)
+                """,
+                (
+                    call_id,
+                    elder_id,
+                    extraction.mood,
+                    extraction.sleep,
+                    extraction.meals,
+                    extraction.meds_taken,
+                    json.dumps(extraction.pain_sites),
+                    json.dumps(extraction.confusion_markers),
+                    json.dumps(extraction.red_flags),
+                    json.dumps(extraction.evidence_quotes.model_dump(exclude_none=True)),
+                    extraction.confidence,
+                ),
+            )
+
+            for fact in extraction.closed_followups:
+                conn.execute(
+                    """
+                    update public.memories
+                    set status = 'closed', last_confirmed = now()
+                    where elder_id = %s
+                      and type = 'follow_up'
+                      and status = 'open'
+                      and lower(fact) = lower(%s)
+                    """,
+                    (elder_id, fact.strip()),
+                )
+
+            for mem in extraction.new_memories:
+                vec_str = None
+                if embedder is not None:
+                    try:
+                        vec_str = format_vector(embedder.embed(mem.fact))
+                    except Exception:
+                        vec_str = None
+                conn.execute(
+                    """
+                    insert into public.memories (elder_id, fact, type, status, embedding)
+                    values (%s, %s, %s, 'open', %s::extensions.vector)
+                    """,
+                    (elder_id, mem.fact, mem.type, vec_str),
+                )
+
+            conn.commit()
+            return call_id
+
+    def get_dashboard_snapshot(self, *, elder_name: str, limit: int = 14) -> dict[str, Any]:
+        with self._connect() as conn:
+            elder = conn.execute(
+                """
+                select id::text as id, name, preferred_language, call_time, medicines, interests, family_contacts
+                from public.elders
+                where lower(name) = lower(%s)
+                limit 1
+                """,
+                (elder_name,),
+            ).fetchone()
+            if not elder:
+                return {"elder": None, "calls": [], "memories": [], "alerts": []}
+
+            calls = conn.execute(
+                """
+                select
+                  c.id::text as id,
+                  c.started_at,
+                  c.duration_seconds,
+                  c.summary,
+                  c.status,
+                  s.mood,
+                  s.sleep,
+                  s.meals,
+                  s.meds_taken,
+                  s.pain_sites,
+                  s.confusion_markers,
+                  s.red_flags,
+                  s.evidence_quotes,
+                  s.confidence
+                from public.calls c
+                left join public.call_signals s on s.call_id = c.id
+                where c.elder_id = %s
+                order by c.started_at desc
+                limit %s
+                """,
+                (elder["id"], limit),
+            ).fetchall()
+
+            memories = conn.execute(
+                """
+                select id::text as id, fact, type, status, first_seen, last_confirmed
+                from public.memories
+                where elder_id = %s and status = 'open'
+                order by last_confirmed desc
+                limit 15
+                """,
+                (elder["id"],),
+            ).fetchall()
+
+            alerts = conn.execute(
+                """
+                select id::text as id, type, severity, message, status, created_at
+                from public.alerts
+                where elder_id = %s
+                order by created_at desc
+                limit 10
+                """,
+                (elder["id"],),
+            ).fetchall()
+
+            return {
+                "elder": elder,
+                "calls": calls,
+                "memories": memories,
+                "alerts": alerts,
+            }

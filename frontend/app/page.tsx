@@ -8,6 +8,27 @@ type ChatMessage = {
   content: string;
 };
 
+type CallExtraction = {
+  summary: string;
+  mood: number | null;
+  sleep: string;
+  meals: string;
+  meds_taken: "yes" | "no" | "unknown";
+  pain_sites: string[];
+  confusion_markers: string[];
+  red_flags: string[];
+  evidence_quotes: Record<string, string | null>;
+  confidence: number;
+  new_memories: { fact: string; type: string }[];
+  closed_followups: string[];
+};
+
+type CompleteCallResult = {
+  call_id: string | null;
+  saved_to_db: boolean;
+  extraction: CallExtraction;
+};
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function pickRecorderMimeType(): string | undefined {
@@ -25,6 +46,8 @@ export default function Home() {
   const [transcribing, setTranscribing] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [speaking, setSpeaking] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [callResult, setCallResult] = useState<CompleteCallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastMeta, setLastMeta] = useState<string | null>(null);
 
@@ -253,7 +276,35 @@ export default function Home() {
   function handleStartCall() {
     setMessages([]);
     setLastMeta(null);
+    setCallResult(null);
     void sendToSaathi([]);
+  }
+
+  async function handleCompleteCall() {
+    if (messages.length === 0 || completing) return;
+    stopAudio();
+    setCompleting(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_URL}/calls/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          elder_name: elderName,
+          family_contact_name: "Swarit",
+          messages,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || `Failed to save call (${response.status})`);
+      }
+      setCallResult(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save call");
+    } finally {
+      setCompleting(false);
+    }
   }
 
   function handleSubmit(e: FormEvent) {
@@ -270,7 +321,7 @@ export default function Home() {
     void sendToSaathi(updated);
   }
 
-  const busy = loading || transcribing;
+  const busy = loading || transcribing || completing;
 
   return (
     <div className="min-h-screen bg-amber-50/50 text-stone-900">
@@ -323,6 +374,16 @@ export default function Home() {
             >
               {messages.length === 0 ? "Start Check-in" : "Restart Call"}
             </button>
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleCompleteCall}
+                disabled={busy || recording}
+                className="rounded-lg bg-stone-900 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-stone-800 disabled:opacity-50"
+              >
+                {completing ? "Saving..." : "End & Save Call"}
+              </button>
+            )}
           </div>
         </header>
 
@@ -414,6 +475,51 @@ export default function Home() {
 
         {lastMeta && (
           <p className="mt-2 text-right text-xs text-stone-500">{lastMeta}</p>
+        )}
+
+        {callResult && (
+          <section className="mt-4 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-emerald-900">
+                Post-Call Family Summary &amp; Signals
+              </h2>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+                {callResult.saved_to_db ? "Saved to Supabase" : "Extracted (stateless)"}
+              </span>
+            </div>
+            <p className="text-sm text-stone-800">
+              {callResult.extraction.summary}
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div className="rounded-lg bg-stone-50 p-2">
+                <span className="text-stone-500">Mood:</span>{" "}
+                <strong>{callResult.extraction.mood ?? "unknown"} / 5</strong>
+              </div>
+              <div className="rounded-lg bg-stone-50 p-2">
+                <span className="text-stone-500">Meds:</span>{" "}
+                <strong>{callResult.extraction.meds_taken}</strong>
+              </div>
+              <div className="rounded-lg bg-stone-50 p-2">
+                <span className="text-stone-500">Sleep:</span>{" "}
+                <strong>{callResult.extraction.sleep}</strong>
+              </div>
+              <div className="rounded-lg bg-stone-50 p-2">
+                <span className="text-stone-500">Meals:</span>{" "}
+                <strong>{callResult.extraction.meals}</strong>
+              </div>
+            </div>
+            {Object.entries(callResult.extraction.evidence_quotes).some(
+              ([, quote]) => Boolean(quote)
+            ) && (
+              <div className="mt-3 border-t border-stone-100 pt-2 text-xs text-stone-600">
+                <strong>Evidence quotes:</strong>{" "}
+                {Object.entries(callResult.extraction.evidence_quotes)
+                  .filter(([, quote]) => Boolean(quote))
+                  .map(([k, quote]) => `${k}: "${quote}"`)
+                  .join(" • ")}
+              </div>
+            )}
+          </section>
         )}
       </main>
     </div>

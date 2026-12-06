@@ -66,6 +66,9 @@ class FakeMemoryStore:
     def close_followup(self, memory_id: str) -> None:
         return None
 
+    def save_call_extraction(self, **kwargs) -> str | None:
+        return "call-123"
+
 
 class FakeEmbedder:
     def embed(self, text: str) -> list[float]:
