@@ -1,0 +1,122 @@
+[
+  {
+    "id": "clip_01",
+    "category": "greeting",
+    "prompt": "Namaste beta, main bilkul theek hoon.",
+    "keywords": ["namaste", "beta", "theek"]
+  },
+  {
+    "id": "clip_02",
+    "category": "greeting",
+    "prompt": "Haan, aaj subah se dhoop acchi nikli hai.",
+    "keywords": ["haan", "subah", "dhoop", "acchi"]
+  },
+  {
+    "id": "clip_03",
+    "category": "sleep",
+    "prompt": "Raat ko neend acchi aayi, cheh ghante soyi.",
+    "keywords": ["raat", "neend", "acchi"]
+  },
+  {
+    "id": "clip_04",
+    "category": "sleep",
+    "prompt": "Kal raat do baje neend khul gayi thi.",
+    "keywords": ["raat", "neend", "khul"]
+  },
+  {
+    "id": "clip_05",
+    "category": "meals",
+    "prompt": "Subah chai aur poha khaya tha.",
+    "keywords": ["subah", "chai", "poha", "khaya"]
+  },
+  {
+    "id": "clip_06",
+    "category": "meals",
+    "prompt": "Aaj dopahar mein lauki ki sabji aur roti khayi.",
+    "keywords": ["lauki", "sabji", "roti", "khayi"]
+  },
+  {
+    "id": "clip_07",
+    "category": "meals",
+    "prompt": "Aaj bhook kam thi toh sirf khichdi khayi.",
+    "keywords": ["bhook", "khichdi", "khayi"]
+  },
+  {
+    "id": "clip_08",
+    "category": "medicines",
+    "prompt": "Haan, subah ki BP ki goli paani ke saath le li.",
+    "keywords": ["subah", "bp", "goli", "paani"]
+  },
+  {
+    "id": "clip_09",
+    "category": "medicines",
+    "prompt": "Arre pooja ke chakkar mein sugar ki tablet bhool gayi.",
+    "keywords": ["pooja", "sugar", "tablet", "bhool"]
+  },
+  {
+    "id": "clip_10",
+    "category": "medicines",
+    "prompt": "Vitamin D ki goli kal khatam ho gayi thi.",
+    "keywords": ["vitamin", "goli", "khatam"]
+  },
+  {
+    "id": "clip_11",
+    "category": "pain",
+    "prompt": "Aaj daayein ghutne mein thoda dard lag raha hai.",
+    "keywords": ["ghutne", "thoda", "dard"]
+  },
+  {
+    "id": "clip_12",
+    "category": "pain",
+    "prompt": "Kamar ka dard ab pehle se kaafi behtar hai.",
+    "keywords": ["kamar", "dard", "behtar"]
+  },
+  {
+    "id": "clip_13",
+    "category": "pain",
+    "prompt": "Socha hai kal shaam ko doctor ko dikhaungi.",
+    "keywords": ["kal", "shaam", "doctor"]
+  },
+  {
+    "id": "clip_14",
+    "category": "mood",
+    "prompt": "Aaj man thoda udaas hai, ghar khaali lag raha hai.",
+    "keywords": ["man", "udaas", "ghar", "khaali"]
+  },
+  {
+    "id": "clip_15",
+    "category": "mood",
+    "prompt": "Rahul se do din se baat nahi hui toh yaad aa rahi hai.",
+    "keywords": ["rahul", "baat", "yaad"]
+  },
+  {
+    "id": "clip_16",
+    "category": "warmth",
+    "prompt": "Shaam ko Kishore Kumar ke purane gaane sunungi.",
+    "keywords": ["shaam", "kishore", "purane", "gaane"]
+  },
+  {
+    "id": "clip_17",
+    "category": "joker",
+    "prompt": "Arre aaj toh boredom se mar rahi hoon, TV pe kuch nahi hai.",
+    "keywords": ["boredom", "mar", "tv"]
+  },
+  {
+    "id": "clip_18",
+    "category": "hearing",
+    "prompt": "Beta awaaz kat rahi hai, thoda dheere bolo na.",
+    "keywords": ["beta", "awaaz", "dheere"]
+  },
+  {
+    "id": "clip_19",
+    "category": "emergency",
+    "prompt": "Subah bathroom ke paas pair phisal gaya aur tez dard hai.",
+    "keywords": ["bathroom", "pair", "phisal", "dard"]
+  },
+  {
+    "id": "clip_20",
+    "category": "emergency",
+    "prompt": "Chhati mein halka sa dard aur saans lene mein dikkat ho rahi hai.",
+    "keywords": ["chhati", "dard", "saans", "dikkat"]
+  }
+]

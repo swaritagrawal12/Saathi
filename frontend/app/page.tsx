@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useEffect, useRef, useState } from "react";
 
 type ChatMessage = {
@@ -282,6 +283,12 @@ export default function Home() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/benchmark"
+              className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 hover:bg-stone-50"
+            >
+              STT Benchmark
+            </Link>
             <button
               type="button"
               onClick={() => {

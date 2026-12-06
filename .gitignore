@@ -25,3 +25,7 @@ frontend/out/
 *.log
 eval/results/*.json
 !eval/results/.gitkeep
+eval/stt_clips/*.webm
+eval/stt_clips/*.wav
+eval/stt_clips/*.mp4
+eval/stt_clips/*.ogg

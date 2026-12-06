@@ -36,3 +36,11 @@ A running log of key technical, product, and ethical choices—and why we made t
 - **Date:** 2026-12-06
 - **Decision:** Add `LocalWhisperSTTClient` (`faster-whisper` `small`, `compute_type="int8"`, `vad_filter=True`) guided by a Devanagari `initial_prompt`, then convert Devanagari output to readable Roman Hinglish via an offline transliterator (`devanagari_to_hinglish`).
 - **Why:** `whisper-base` (74M) with a Romanized prompt garbled Hindi into broken English or Urdu script. Using `small` (244M) with a Devanagari prompt preserves Hindi accuracy, and offline transliteration keeps chat transcripts easy to read in Hinglish with zero API quota usage.
+
+## ADR-008: Week 2 20-Clip Hindi/Hinglish STT Benchmark Results
+- **Date:** 2026-12-06
+- **Benchmark (20 recorded Hinglish clips across all 3 models):**
+  - `whisper-base`: **95.1% avg WER**, **7.9% keyword recall**, **720 ms** median latency
+  - `whisper-small` (+ Devanagari prompt + transliterator): **62.5% avg WER**, **45.0% keyword recall**, **2183 ms** median latency
+  - `gemini-3.5-flash-lite` (multimodal audio): **21.9% avg WER**, **80.4% keyword recall**, **1330 ms** median latency
+- **Decision:** Keep `gemini-3.5-flash-lite` as the highest-accuracy primary STT for production/demos, and keep `whisper_local` (`small`) as the zero-quota offline local fallback during heavy development.

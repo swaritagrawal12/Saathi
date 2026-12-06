@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from app.api.benchmark import router as benchmark_router
 from app.api.chat import router as chat_router
 from app.api.transcribe import router as transcribe_router
 from app.api.tts import router as tts_router
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(transcribe_router)
     app.include_router(tts_router)
+    app.include_router(benchmark_router)
 
     return app
 

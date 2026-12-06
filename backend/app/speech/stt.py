@@ -18,9 +18,9 @@ WHISPER_INITIAL_PROMPT = (
 )
 
 DEFAULT_STT_PROMPT = (
-    "Transcribe this audio accurately. The speaker may use Hindi, English, or "
-    "Hinglish (mixed Hindi and English). Preserve Hinglish words naturally in "
-    "Roman script or Devanagari as spoken, without adding commentary. "
+    "Transcribe this audio accurately in Romanized Hinglish (Latin alphabet). "
+    "The speaker may mix Hindi and English. Preserve Hindi words naturally in "
+    "readable Roman Hinglish and English words in English, without commentary. "
     "If the audio contains only silence or noise with no speech, return an empty string."
 )
 
@@ -94,7 +94,7 @@ class GeminiSTTClient:
         )
 
         latency_ms = int((time.perf_counter() - start) * 1000)
-        text = (response.text or "").strip()
+        text = devanagari_to_hinglish((response.text or "").strip())
         return STTResult(text=text, model=self._model, latency_ms=latency_ms)
 
 
@@ -155,6 +155,7 @@ class LocalWhisperSTTClient:
             waveform,
             language=language,
             vad_filter=True,
+            condition_on_previous_text=False,
             initial_prompt=WHISPER_INITIAL_PROMPT,
         )
         raw_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
