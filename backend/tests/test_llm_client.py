@@ -67,3 +67,4 @@ def test_gemini_client_generate_reply_passes_config_and_returns_result() -> None
     assert captured["model"] == "gemini-3.5-flash-lite"
     assert captured["config"].system_instruction == "Be warm and concise."
     assert captured["config"].temperature == 0.4
+    assert captured["config"].thinking_config.thinking_level.name == "MINIMAL"

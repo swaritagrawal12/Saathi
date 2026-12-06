@@ -1,0 +1,51 @@
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from app.config import Settings, get_settings
+from app.speech.tts import TTSClient, get_tts_client
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+    language_code: str = Field(default="hi-IN", min_length=2, max_length=16)
+
+
+def get_tts_dependency(settings: Settings = Depends(get_settings)) -> TTSClient:
+    """FastAPI dependency providing the configured TTSClient."""
+    try:
+        return get_tts_client(settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/tts")
+async def synthesize_speech(
+    payload: TTSRequest,
+    tts: TTSClient = Depends(get_tts_dependency),
+) -> Response:
+    """Convert Saathi's reply text into natural Indian Hinglish audio."""
+    try:
+        result = await tts.synthesize(
+            text=payload.text,
+            language_code=payload.language_code,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("TTS synthesis failed")
+        raise HTTPException(status_code=502, detail=f"TTS call failed: {exc}") from exc
+
+    return Response(
+        content=result.audio_bytes,
+        media_type=result.mime_type,
+        headers={
+            "X-TTS-Model": result.model,
+            "X-TTS-Latency-Ms": str(result.latency_ms),
+        },
+    )

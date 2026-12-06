@@ -11,3 +11,23 @@ A running log of key technical, product, and ethical choices—and why we made t
 - **Date:** 2026-12-05
 - **Decision:** Route all LLM calls through a single backend wrapper controlled by environment variables (`LLM_PROVIDER`, `LLM_MODEL_LIVE`, `LLM_MODEL_EXTRACTOR`), starting with `gemini` (`gemini-3.5-flash-lite` for live calls, `gemini-3.5-flash` for post-call extraction).
 - **Why:** Voice chat needs low latency and low cost per turn, while post-call extraction needs high accuracy. A thin wrapper lets us swap providers and benchmark models without rewriting business logic.
+
+## ADR-003: Upgrade from browser speechSynthesis to Gemini TTS (`gemini-3.8-flash-lite-tts`)
+- **Date:** 2026-12-05
+- **Decision:** Keep browser `speechSynthesis` only as a fallback and use `gemini-3.8-flash-lite-tts` (`language_code="hi-IN"`, `voice_name="Kore"`) behind `TTSClient` (`POST /tts`) as the primary voice, passing only the exact reply text (no style instruction prefix).
+- **Why:** Built-in browser voices sound robotic and pronounce Hinglish poorly, whereas Gemini TTS delivers warm, natural Indian Hinglish prosody using the existing API key. Passing only reply text avoids having the TTS model read style instructions aloud.
+
+## ADR-004: Use `ThinkingLevel.MINIMAL` for live voice turns
+- **Date:** 2026-12-05
+- **Decision:** Set `ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL)` on `gemini-3.5-flash-lite` for live check-in turns.
+- **Why:** Default thinking caused ~4.8 s LLM latency per turn. Switching to `MINIMAL` cut LLM response time to ~1.0 s, bringing total voice round-trip time down sharply while keeping warm conversational quality.
+
+## ADR-005: Default TTS to `edge-tts` Indian neural voices
+- **Date:** 2026-12-05
+- **Decision:** Switch default `TTS_PROVIDER` from `gemini` to `edge` (`en-IN-NeerjaExpressiveNeural` for Romanized Hinglish, auto-switching to `hi-IN-SwaraNeural` for Devanagari).
+- **Why:** Gemini TTS free tier has a strict 10 requests/day limit (`429 RESOURCE_EXHAUSTED`), which silently triggered robotic browser fallback. `edge-tts` has no daily cap, produces natural Indian Hinglish MP3 audio (~33 KB), and stays swappable behind `TTSClient`.
+
+## ADR-006: Standardize Gemini calls on `gemini-3.5-flash-lite`
+- **Date:** 2026-12-06
+- **Decision:** Use `gemini-3.5-flash-lite` as the default for both chat (`LLM_MODEL_LIVE`) and audio transcription (`STT_MODEL`), with `ThinkingLevel.MINIMAL` and `temperature=0.0` for STT.
+- **Why:** `gemini-3.5-transcribe` hit free-tier `429 RESOURCE_EXHAUSTED` quota limits quickly, whereas `gemini-3.5-flash-lite` supports multimodal audio transcription in ~920 ms with higher free-tier availability.

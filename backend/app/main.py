@@ -3,6 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app.api.chat import router as chat_router
+from app.api.transcribe import router as transcribe_router
+from app.api.tts import router as tts_router
 from app.config import get_settings
 
 
@@ -23,6 +25,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-TTS-Model", "X-TTS-Latency-Ms"],
     )
 
     @app.get("/health", response_model=HealthResponse)
@@ -34,6 +37,8 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(chat_router)
+    app.include_router(transcribe_router)
+    app.include_router(tts_router)
 
     return app
 
