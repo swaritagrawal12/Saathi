@@ -44,3 +44,8 @@ A running log of key technical, product, and ethical choices—and why we made t
   - `whisper-small` (+ Devanagari prompt + transliterator): **62.5% avg WER**, **45.0% keyword recall**, **2183 ms** median latency
   - `gemini-3.5-flash-lite` (multimodal audio): **21.9% avg WER**, **80.4% keyword recall**, **1330 ms** median latency
 - **Decision:** Keep `gemini-3.5-flash-lite` as the highest-accuracy primary STT for production/demos, and keep `whisper_local` (`small`) as the zero-quota offline local fallback during heavy development.
+
+## ADR-009: Supabase Postgres + `pgvector` (768-dim) Memory Store with 1,000-Token Budget
+- **Date:** 2026-12-06
+- **Decision:** Store `elders`, `calls`, `call_signals`, `memories`, `baselines`, and `alerts` in Supabase Postgres (`ap-south-1`), using `extensions.vector(768)` (`gemini-embedding-001`) with an HNSW cosine index and RLS enabled on all tables. Bound pre-call context via `trim_memory_pack_to_budget(max_tokens=1000)` prioritizing profile + open follow-ups over older semantic memories.
+- **Why:** 768 dimensions stays well below `pgvector`'s 2,000-dim HNSW limit while cutting storage 4×. Token-budgeting keeps prompts fast (~556–753 ms live) and predictable as call history grows.

@@ -140,7 +140,10 @@ export default function Home() {
         ...nextMessages,
         { role: "assistant", content: data.reply },
       ]);
-      const chatMeta = `LLM: ${data.model} (${data.latency_ms} ms)`;
+      const memNote = data.memory_loaded
+        ? `Memory: ${data.followups_count} follow-up(s)`
+        : "Memory: stateless";
+      const chatMeta = `${memNote} • LLM: ${data.model} (${data.latency_ms} ms)`;
       const combinedMeta = sttMeta ? `${sttMeta} • ${chatMeta}` : chatMeta;
       setLastMeta(combinedMeta);
       setLoading(false);

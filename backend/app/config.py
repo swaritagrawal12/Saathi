@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     tts_voice: str = "en-IN-NeerjaExpressiveNeural"
     sarvam_api_key: str = ""
 
+    database_url: str = ""
+    supabase_url: str = ""
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV_FILE,
         env_file_encoding="utf-8",
