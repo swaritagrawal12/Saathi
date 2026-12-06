@@ -31,3 +31,8 @@ A running log of key technical, product, and ethical choices—and why we made t
 - **Date:** 2026-12-06
 - **Decision:** Use `gemini-3.5-flash-lite` as the default for both chat (`LLM_MODEL_LIVE`) and audio transcription (`STT_MODEL`), with `ThinkingLevel.MINIMAL` and `temperature=0.0` for STT.
 - **Why:** `gemini-3.5-transcribe` hit free-tier `429 RESOURCE_EXHAUSTED` quota limits quickly, whereas `gemini-3.5-flash-lite` supports multimodal audio transcription in ~920 ms with higher free-tier availability.
+
+## ADR-007: Add local `faster-whisper` (`whisper_local`, `small`) + Hinglish transliteration
+- **Date:** 2026-12-06
+- **Decision:** Add `LocalWhisperSTTClient` (`faster-whisper` `small`, `compute_type="int8"`, `vad_filter=True`) guided by a Devanagari `initial_prompt`, then convert Devanagari output to readable Roman Hinglish via an offline transliterator (`devanagari_to_hinglish`).
+- **Why:** `whisper-base` (74M) with a Romanized prompt garbled Hindi into broken English or Urdu script. Using `small` (244M) with a Devanagari prompt preserves Hindi accuracy, and offline transliteration keeps chat transcripts easy to read in Hinglish with zero API quota usage.

@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
 
-    stt_provider: str = "gemini"
-    stt_model: str = "gemini-3.5-flash-lite"
+    stt_provider: str = "whisper_local"
+    stt_model: str = "small"
     tts_provider: str = "edge"
     tts_model: str = "edge-tts"
     tts_voice: str = "en-IN-NeerjaExpressiveNeural"

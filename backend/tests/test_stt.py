@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.config import Settings
-from app.speech.stt import GeminiSTTClient, get_stt_client, normalize_mime_type
+from app.speech.stt import (
+    GeminiSTTClient,
+    LocalWhisperSTTClient,
+    get_stt_client,
+    normalize_mime_type,
+)
 
 
 def test_normalize_mime_type_strips_codecs() -> None:
@@ -62,3 +67,55 @@ def test_gemini_stt_transcribe_normalizes_mime_and_returns_result() -> None:
     assert "hi-IN" in prompt_part
     assert audio_part.inline_data.mime_type == "audio/webm"
     assert audio_part.inline_data.data == b"abc-audio"
+
+
+def test_get_stt_client_returns_local_whisper() -> None:
+    settings = Settings(stt_provider="whisper_local", stt_model="base")
+    client = get_stt_client(settings)
+    assert isinstance(client, LocalWhisperSTTClient)
+
+
+def test_local_whisper_rejects_empty_audio() -> None:
+    client = LocalWhisperSTTClient(model_size="base")
+    with pytest.raises(ValueError, match="empty"):
+        client.transcribe(audio_bytes=b"")
+
+
+def test_local_whisper_transcribes_segments_with_language_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    captured: dict[str, object] = {}
+
+    class FakeModel:
+        def transcribe(self, waveform, **kwargs):
+            captured["waveform"] = waveform
+            captured["kwargs"] = kwargs
+            return [SimpleNamespace(text=" हाँ बेटा "), SimpleNamespace(text="ठीक हूँ।")], None
+
+    monkeypatch.setattr("app.speech.stt._load_whisper_model", lambda size: FakeModel())
+    monkeypatch.setattr(
+        "app.speech.stt.decode_audio_to_16k_mono",
+        lambda raw: np.ones(1600, dtype=np.float32),
+    )
+
+    client = LocalWhisperSTTClient(model_size="small")
+    result = client.transcribe(audio_bytes=b"fake-webm", language_hint="hi-IN")
+
+    assert result.text == "haan beta theek hoon."
+    assert result.model == "whisper-small"
+    assert result.latency_ms >= 0
+    assert captured["waveform"].shape == (1600,)
+    assert captured["kwargs"]["language"] == "hi"
+    assert captured["kwargs"]["vad_filter"] is True
+
+
+def test_decode_audio_to_16k_mono_resamples_wav() -> None:
+    from app.speech.stt import decode_audio_to_16k_mono
+    from app.speech.tts import pcm_to_wav
+
+    wav = pcm_to_wav(b"\x01\x00" * 24000, sample_rate=24000)
+    waveform = decode_audio_to_16k_mono(wav)
+    assert waveform.shape == (16000,)
+    assert str(waveform.dtype) == "float32"
