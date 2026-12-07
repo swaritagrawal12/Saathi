@@ -258,7 +258,10 @@ function isMedicineActivity(text: string): boolean {
   return /med|tablet|goli|dawai|pill/i.test(text);
 }
 
-function deriveDynamicActivities(calls: DashboardCall[]): {
+function deriveDynamicActivities(
+  calls: DashboardCall[],
+  nowMs: number | null,
+): {
   items: ActivityRollupItem[];
   scopeLabel: string;
 } {
@@ -266,7 +269,7 @@ function deriveDynamicActivities(calls: DashboardCall[]): {
     return { items: [], scopeLabel: "No check-ins yet" };
   }
 
-  const now = new Date();
+  const now = nowMs !== null ? new Date(nowMs) : new Date(calls[0].started_at);
   const todaysCalls = calls.filter((c) => isSameLocalDay(c.started_at, now));
   const relevantCalls = todaysCalls.length > 0 ? todaysCalls : [calls[0]];
   const scopeLabel =
@@ -409,13 +412,35 @@ function toLocalDateKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function deriveWeeklyTracker(data: DashboardData | null): WeeklyTrackerSummary {
-  const now = new Date();
+function deriveWeeklyTracker(
+  data: DashboardData | null,
+  nowMs: number | null,
+): WeeklyTrackerSummary {
+  const calls = data?.calls ?? [];
+  if (nowMs === null && calls.length === 0) {
+    return {
+      sleepDays: [],
+      goodSleepDays: 0,
+      loggedSleepDays: 0,
+      sleepHeadline: "Loading weekly sleep log...",
+      painStatus: "pain_free",
+      painHeadline: "Loading pain recovery tracker...",
+      painEntries: [],
+      weeklyEmergencies: [],
+      elderFamilyReminders: [],
+      medsAdherencePct: 100,
+      painFreePct: 100,
+    };
+  }
+
+  const now =
+    nowMs !== null
+      ? new Date(nowMs)
+      : new Date(calls[0].started_at);
   const weekCutoff = new Date(now);
   weekCutoff.setHours(0, 0, 0, 0);
   weekCutoff.setDate(weekCutoff.getDate() - 6);
 
-  const calls = data?.calls ?? [];
   const weeklyCalls = calls.filter((c) => {
     const dt = new Date(c.started_at);
     return !Number.isNaN(dt.getTime()) && dt >= weekCutoff;
@@ -735,8 +760,16 @@ export default function DashboardPage() {
   const [alertEmailInput, setAlertEmailInput] = useState("");
   const [savingAlertEmail, setSavingAlertEmail] = useState(false);
   const [emailTestNotice, setEmailTestNotice] = useState<string | null>(null);
+  const [clientNowMs, setClientNowMs] = useState<number | null>(null);
 
   const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      setClientNowMs(Date.now());
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1216,10 +1249,13 @@ export default function DashboardPage() {
         };
 
   const activityRollup = useMemo(
-    () => deriveDynamicActivities(data?.calls ?? []),
-    [data?.calls],
+    () => deriveDynamicActivities(data?.calls ?? [], clientNowMs),
+    [data?.calls, clientNowMs],
   );
-  const weeklyTracker = useMemo(() => deriveWeeklyTracker(data), [data]);
+  const weeklyTracker = useMemo(
+    () => deriveWeeklyTracker(data, clientNowMs),
+    [data, clientNowMs],
+  );
 
   const completedCount = activityRollup.items.filter(
     (item) => item.status === "completed",
