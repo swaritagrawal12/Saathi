@@ -51,6 +51,7 @@ type ElderInfo = {
   family_contacts: Record<string, unknown>[];
   avatar_url: string | null;
   phone: string | null;
+  consent_date?: string | null;
 };
 
 type DashboardCall = {
@@ -87,8 +88,22 @@ type DashboardAlert = {
   type: string;
   severity: string;
   message: string;
+  evidence_call_ids?: string[];
   status: string;
   created_at: string;
+};
+
+type DashboardBaseline = {
+  signal: string;
+  label: string;
+  avg_14d: number | null;
+  spread: number | null;
+  recent_avg: number | null;
+  sample_count: number;
+  status: "steady" | "improving" | "watch" | "insufficient_data";
+  unit: string;
+  note: string;
+  updated_at?: string | null;
 };
 
 type DashboardData = {
@@ -98,6 +113,7 @@ type DashboardData = {
   alerts: DashboardAlert[];
   needs: DashboardNeed[];
   reminders: DashboardReminder[];
+  baselines?: DashboardBaseline[];
 };
 
 type ActivityRollupItem = DailyActivity & {
@@ -688,6 +704,7 @@ export default function DashboardPage() {
   const [showFulfilledNeeds, setShowFulfilledNeeds] = useState(false);
   const [showPastReminders, setShowPastReminders] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [recomputingTrends, setRecomputingTrends] = useState(false);
 
   // Reminder creation form state
   const [remInstruction, setRemInstruction] = useState("");
@@ -705,14 +722,19 @@ export default function DashboardPage() {
   const [newInterests, setNewInterests] = useState("");
   const [newContactName, setNewContactName] = useState("Swarit");
   const [newContactRelation, setNewContactRelation] = useState("son");
+  const [newContactEmail, setNewContactEmail] = useState("");
+  const [newConsentGranted, setNewConsentGranted] = useState(true);
   const [newPhone, setNewPhone] = useState("");
   const [newAvatarUrl, setNewAvatarUrl] = useState<string | null>(null);
   const [savingElder, setSavingElder] = useState(false);
 
-  // Direct family call modal state
+  // Direct family call + Alert email modal state
   const [showCallModal, setShowCallModal] = useState(false);
   const [phoneInput, setPhoneInput] = useState("");
   const [savingPhone, setSavingPhone] = useState(false);
+  const [alertEmailInput, setAlertEmailInput] = useState("");
+  const [savingAlertEmail, setSavingAlertEmail] = useState(false);
+  const [emailTestNotice, setEmailTestNotice] = useState<string | null>(null);
 
   const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -877,8 +899,10 @@ export default function DashboardPage() {
           interests,
           family_contact_name: newContactName.trim() || "Swarit",
           family_relation: newContactRelation.trim() || "family",
+          family_contact_email: newContactEmail.trim() || null,
           phone: newPhone.trim() || null,
           avatar_url: newAvatarUrl,
+          consent_granted: newConsentGranted,
         }),
       });
       const body = await res.json();
@@ -893,6 +917,8 @@ export default function DashboardPage() {
       setNewName("");
       setNewMedicines("");
       setNewInterests("");
+      setNewContactEmail("");
+      setNewConsentGranted(true);
       setNewPhone("");
       setNewAvatarUrl(null);
     } catch (err) {
@@ -904,7 +930,97 @@ export default function DashboardPage() {
 
   function openDirectCallModal() {
     setPhoneInput(data?.elder?.phone ?? "");
+    const firstContact = data?.elder?.family_contacts?.[0] as
+      | { email?: unknown }
+      | undefined;
+    setAlertEmailInput(
+      typeof firstContact?.email === "string" ? firstContact.email : "",
+    );
+    setEmailTestNotice(null);
     setShowCallModal(true);
+  }
+
+  async function handleToggleConsent() {
+    if (!data?.elder) return;
+    const nextGranted = !data.elder.consent_date;
+    setBusyActionId("consent");
+    setError(null);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/elders/${data.elder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_granted: nextGranted }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to update consent");
+      }
+      const updated = body as ElderInfo;
+      setData((prev) => (prev ? { ...prev, elder: updated } : prev));
+      setElders((prev) => prev.map((el) => (el.id === updated.id ? updated : el)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update consent");
+    } finally {
+      setBusyActionId(null);
+    }
+  }
+
+  async function handleSaveAlertEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!data?.elder) return;
+    setSavingAlertEmail(true);
+    setEmailTestNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/elders/${data.elder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ family_alert_email: alertEmailInput.trim() }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Failed to save alert email");
+      }
+      const updated = body as ElderInfo;
+      setData((prev) => (prev ? { ...prev, elder: updated } : prev));
+      setElders((prev) => prev.map((el) => (el.id === updated.id ? updated : el)));
+      setEmailTestNotice("Alert email saved on profile.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save alert email");
+    } finally {
+      setSavingAlertEmail(false);
+    }
+  }
+
+  async function handleSendTestEmail() {
+    setSavingAlertEmail(true);
+    setEmailTestNotice(null);
+    try {
+      const res = await fetch(
+        `${API_URL}/dashboard/alerts/test-email?elder_name=${encodeURIComponent(elderName)}`,
+        { method: "POST" },
+      );
+      const body = (await res.json()) as {
+        sent?: boolean;
+        recipient?: string | null;
+        reason?: string;
+      };
+      if (body.sent) {
+        setEmailTestNotice(`Test alert emailed to ${body.recipient}.`);
+      } else {
+        setEmailTestNotice(
+          body.reason === "resend_api_key_missing"
+            ? "Email saved! Add RESEND_API_KEY in .env to enable live Resend sending."
+            : (body.reason ?? "Could not send test email yet."),
+        );
+      }
+    } catch (err) {
+      setEmailTestNotice(
+        err instanceof Error ? err.message : "Test email request failed",
+      );
+    } finally {
+      setSavingAlertEmail(false);
+    }
   }
 
   async function handleSaveElderPhone(e: FormEvent) {
@@ -1058,6 +1174,28 @@ export default function DashboardPage() {
       setError(err instanceof Error ? err.message : "Failed to resolve alert");
     } finally {
       setBusyActionId(null);
+    }
+  }
+
+  async function handleRecomputeTrends() {
+    setRecomputingTrends(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `${API_URL}/dashboard/trends/recompute?elder_name=${encodeURIComponent(elderName)}`,
+        { method: "POST" },
+      );
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || "Could not recompute 14-day baselines");
+      }
+      await refreshCurrent();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to recompute trends",
+      );
+    } finally {
+      setRecomputingTrends(false);
     }
   }
 
@@ -1252,7 +1390,32 @@ export default function DashboardPage() {
                       onClick={openDirectCallModal}
                       className="shrink-0 font-semibold text-[#FF784F] hover:underline"
                     >
-                      {data.elder.phone ? "Call / Edit" : "+ Add Phone"}
+                      {data.elder.phone ? "Call / Alerts" : "+ Add Contact"}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`truncate ${
+                        data.elder.consent_date
+                          ? "text-emerald-300"
+                          : "text-amber-300"
+                      }`}
+                    >
+                      {data.elder.consent_date
+                        ? "Consent ✓"
+                        : "Consent paused"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyActionId === "consent"}
+                      onClick={() => void handleToggleConsent()}
+                      className="shrink-0 text-[11px] font-medium text-neutral-300 underline hover:text-white disabled:opacity-50"
+                    >
+                      {busyActionId === "consent"
+                        ? "..."
+                        : data.elder.consent_date
+                          ? "Pause"
+                          : "Grant"}
                     </button>
                   </div>
                   <input
@@ -1879,6 +2042,107 @@ export default function DashboardPage() {
             </section>
           </div>
 
+          {/* 14-Day Personal Baseline & Trend Watch */}
+          {(data?.baselines?.length ?? 0) > 0 && (
+            <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-serif text-lg font-medium text-slate-900">
+                    14-Day Personal Baseline &amp; Trend Watch
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Comparing recent check-ins against {elderName}&apos;s rolling 14-day normal.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={recomputingTrends}
+                  onClick={() => void handleRecomputeTrends()}
+                  className="rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {recomputingTrends ? "Recomputing..." : "Recompute 14d Trends"}
+                </button>
+              </div>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {(data?.baselines ?? []).map((b) => {
+                  const statusMeta =
+                    b.status === "watch"
+                      ? {
+                          label: "Watch",
+                          pill: "bg-amber-100 text-amber-800",
+                          border: "border-amber-200/90 bg-amber-50/40",
+                        }
+                      : b.status === "improving"
+                        ? {
+                            label: "Improving",
+                            pill: "bg-emerald-100 text-emerald-800",
+                            border: "border-emerald-200/80 bg-emerald-50/30",
+                          }
+                        : b.status === "steady"
+                          ? {
+                              label: "Steady",
+                              pill: "bg-slate-100 text-slate-700",
+                              border: "border-slate-200/80 bg-slate-50/50",
+                            }
+                          : {
+                              label: "Building",
+                              pill: "bg-violet-50 text-violet-700",
+                              border: "border-slate-200/70 bg-slate-50/30",
+                            };
+
+                  const formatVal = (val: number | null) => {
+                    if (val === null) return "—";
+                    if (b.unit === "%") return `${Math.round(val)}%`;
+                    return `${val.toFixed(1)}${b.unit}`;
+                  };
+
+                  return (
+                    <div
+                      key={b.signal}
+                      className={`rounded-2xl border p-3.5 ${statusMeta.border}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-slate-900">
+                          {b.label}
+                        </p>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${statusMeta.pill}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 flex items-baseline gap-3">
+                        <div>
+                          <span className="font-mono text-lg font-semibold text-slate-950">
+                            {formatVal(b.recent_avg)}
+                          </span>
+                          <span className="ml-1 text-[10px] text-slate-500">
+                            recent
+                          </span>
+                        </div>
+                        <span className="text-xs text-slate-300">/</span>
+                        <div>
+                          <span className="font-mono text-sm font-medium text-slate-700">
+                            {formatVal(b.avg_14d)}
+                          </span>
+                          <span className="ml-1 text-[10px] text-slate-500">
+                            14d avg
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="mt-1.5 text-[11px] leading-snug text-slate-600">
+                        {b.note}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* Bottom Section: Action Queue (Design 2 Pill Filter & Color Cards) + Reminder Call Scheduler */}
           <div className="grid gap-4 lg:grid-cols-12">
             {/* Left 7 Cols: Weekly Emergencies + Needs/Reminders/Calls/Memories */}
@@ -1907,6 +2171,8 @@ export default function DashboardPage() {
                           </p>
                           <p className="text-[11px] text-rose-700">
                             Alert • {formatDateTime(alert.created_at)}
+                            {(alert.evidence_call_ids?.length ?? 0) > 0 &&
+                              ` · ${alert.evidence_call_ids?.length} linked call(s)`}
                           </p>
                         </div>
                         <button
@@ -2562,6 +2828,19 @@ export default function DashboardPage() {
 
               <div>
                 <label className="block text-xs font-medium text-slate-600">
+                  Family Alert Email (optional — receives urgent &amp; trend emails)
+                </label>
+                <input
+                  type="email"
+                  value={newContactEmail}
+                  onChange={(e) => setNewContactEmail(e.target.value)}
+                  placeholder="e.g. swarit@example.com"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600">
                   Elder&apos;s Phone / WhatsApp Number (optional)
                 </label>
                 <input
@@ -2598,6 +2877,22 @@ export default function DashboardPage() {
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={newConsentGranted}
+                  onChange={(e) => setNewConsentGranted(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0B0B0D]"
+                />
+                <span>
+                  <strong className="font-semibold text-slate-900">
+                    Elder consent granted
+                  </strong>{" "}
+                  — confirms {newName.trim() || "the elder"} agreed to daily AI
+                  check-ins with Noor, summary notes, and family safety alerts.
+                </span>
+              </label>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -2650,27 +2945,64 @@ export default function DashboardPage() {
             </div>
 
             {data?.elder && (
-              <form onSubmit={handleSaveElderPhone} className="mt-4 space-y-2">
-                <label className="block text-xs font-medium text-slate-600">
-                  Elder&apos;s Phone Number (include country code for WhatsApp, e.g. +91...)
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="tel"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder="+91 9876543210"
-                    className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingPhone}
-                    className="rounded-xl bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
-                  >
-                    {savingPhone ? "Saving..." : "Save"}
-                  </button>
-                </div>
-              </form>
+              <div className="mt-4 space-y-3">
+                <form onSubmit={handleSaveElderPhone} className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Elder&apos;s Phone Number (include country code for WhatsApp, e.g. +91...)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="+91 9876543210"
+                      className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingPhone}
+                      className="rounded-xl bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                    >
+                      {savingPhone ? "Saving..." : "Save"}
+                    </button>
+                  </div>
+                </form>
+
+                <form onSubmit={handleSaveAlertEmail} className="space-y-1.5 border-t border-slate-100 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-600">
+                      Family Alert Email (Resend)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={savingAlertEmail}
+                      onClick={() => void handleSendTestEmail()}
+                      className="text-[11px] font-semibold text-[#FF5722] hover:underline disabled:opacity-50"
+                    >
+                      Send Test Alert
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={alertEmailInput}
+                      onChange={(e) => setAlertEmailInput(e.target.value)}
+                      placeholder="family@example.com"
+                      className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingAlertEmail}
+                      className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {savingAlertEmail ? "..." : "Save"}
+                    </button>
+                  </div>
+                  {emailTestNotice && (
+                    <p className="text-[11px] text-slate-600">{emailTestNotice}</p>
+                  )}
+                </form>
+              </div>
             )}
 
             {(() => {

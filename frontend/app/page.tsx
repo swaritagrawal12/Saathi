@@ -21,6 +21,7 @@ type ElderSummary = {
   preferred_language?: string;
   call_time?: string;
   avatar_url?: string | null;
+  consent_date?: string | null;
 };
 
 type CallExtraction = {
@@ -43,6 +44,15 @@ type CompleteCallResult = {
   call_id: string | null;
   saved_to_db: boolean;
   extraction: CallExtraction;
+};
+
+type LiveSafetyAlert = {
+  triggered: boolean;
+  severity: "warning" | "critical";
+  category: string;
+  matched_phrase: string;
+  message: string;
+  family_notified: boolean;
 };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -114,9 +124,11 @@ export default function Home() {
   const [liveMood, setLiveMood] = useState<number>(4);
   const [liveEmotion, setLiveEmotion] = useState<EmotionTag>("content");
   const [liveNote, setLiveNote] = useState<string>("Ready when you are.");
+  const [liveSafetyAlert, setLiveSafetyAlert] = useState<LiveSafetyAlert | null>(null);
   const [callResult, setCallResult] = useState<CompleteCallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastMeta, setLastMeta] = useState<string | null>(null);
+  const [grantingConsent, setGrantingConsent] = useState(false);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -124,6 +136,61 @@ export default function Home() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const chatScrollContainerRef = useRef<HTMLElement | null>(null);
+  const callStartedAtRef = useRef<number | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const elderNameRef = useRef<string>("Mummy");
+  const savedMessageCountRef = useRef<number>(0);
+  const autoSaveInFlightRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    elderNameRef.current = elderName;
+  }, [elderName]);
+
+  function flushCallOnLeave() {
+    const currentMsgs = messagesRef.current;
+    const hasElderSpeech = currentMsgs.some((m) => m.role === "user");
+    if (
+      !hasElderSpeech ||
+      autoSaveInFlightRef.current ||
+      savedMessageCountRef.current >= currentMsgs.length
+    ) {
+      return;
+    }
+    autoSaveInFlightRef.current = true;
+    savedMessageCountRef.current = currentMsgs.length;
+    const durationSeconds = callStartedAtRef.current
+      ? Math.max(1, Math.round((Date.now() - callStartedAtRef.current) / 1000))
+      : null;
+
+    void fetch(`${API_URL}/calls/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      keepalive: true,
+      body: JSON.stringify({
+        elder_name: elderNameRef.current,
+        family_contact_name: "Swarit",
+        duration_seconds: durationSeconds,
+        messages: currentMsgs,
+      }),
+    }).catch(() => {
+      // Best-effort save on page close/navigation
+    });
+  }
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      flushCallOnLeave();
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      flushCallOnLeave();
+    };
+  }, []);
 
   function stopAudio() {
     if (audioRef.current) {
@@ -302,8 +369,17 @@ export default function Home() {
     if (nextMessages.length > 0) {
       void syncAiEmotion(nextMessages);
     }
+    if (callStartedAtRef.current === null) {
+      callStartedAtRef.current = Date.now();
+    }
 
     try {
+      const now = new Date();
+      const localHour = now.getHours();
+      const localTimeLabel = now.toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
       const response = await fetch(`${API_URL}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -311,6 +387,8 @@ export default function Home() {
           elder_name: elderName,
           family_contact_name: "Swarit",
           messages: nextMessages,
+          local_hour: localHour,
+          local_time_label: localTimeLabel,
         }),
       });
 
@@ -324,6 +402,16 @@ export default function Home() {
         { role: "assistant", content: data.reply },
       ];
       setMessages(withReply);
+      if (data.safety_alert?.triggered) {
+        setLiveSafetyAlert(data.safety_alert as LiveSafetyAlert);
+        setLiveMood(1);
+        setLiveEmotion("pain");
+        setLiveNote("Urgent care alert triggered.");
+      }
+      if (data.should_end_call) {
+        setLiveNote("Saying goodbye & saving call notes...");
+        void saveCallData(withReply, { stopPlayback: false });
+      }
       const memNote = data.memory_loaded
         ? `${data.followups_count} active follow-up(s)`
         : "Stateless session";
@@ -439,35 +527,43 @@ export default function Home() {
     }
   }
 
-  function handleStartCall() {
-    setMessages([]);
-    setLastMeta(null);
-    setCallResult(null);
-    setLiveMood(4);
-    setLiveEmotion("content");
-    setLiveNote(`Saying hello to ${elderName}...`);
-    void sendToSaathi([]);
-  }
-
-  async function handleCompleteCall() {
-    if (messages.length === 0 || completing) return;
-    stopAudio();
+  async function saveCallData(
+    targetMessages: ChatMessage[],
+    options?: { stopPlayback?: boolean; targetElderName?: string },
+  ) {
+    if (
+      targetMessages.length === 0 ||
+      autoSaveInFlightRef.current ||
+      savedMessageCountRef.current >= targetMessages.length
+    ) {
+      return;
+    }
+    if (options?.stopPlayback !== false) {
+      stopAudio();
+    }
+    autoSaveInFlightRef.current = true;
     setCompleting(true);
     setError(null);
+    const durationSeconds = callStartedAtRef.current
+      ? Math.max(1, Math.round((Date.now() - callStartedAtRef.current) / 1000))
+      : null;
+
     try {
       const response = await fetch(`${API_URL}/calls/complete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          elder_name: elderName,
+          elder_name: options?.targetElderName ?? elderName,
           family_contact_name: "Swarit",
-          messages,
+          duration_seconds: durationSeconds,
+          messages: targetMessages,
         }),
       });
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.detail || `Failed to save call (${response.status})`);
       }
+      savedMessageCountRef.current = targetMessages.length;
       setCallResult(data);
       if (typeof data?.extraction?.mood === "number") {
         setLiveMood(data.extraction.mood);
@@ -478,7 +574,60 @@ export default function Home() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save call");
     } finally {
+      autoSaveInFlightRef.current = false;
       setCompleting(false);
+    }
+  }
+
+  function handleStartCall() {
+    if (
+      messages.some((m) => m.role === "user") &&
+      savedMessageCountRef.current < messages.length &&
+      !autoSaveInFlightRef.current
+    ) {
+      void saveCallData(messages, { stopPlayback: true, targetElderName: elderName });
+    }
+    callStartedAtRef.current = Date.now();
+    savedMessageCountRef.current = 0;
+    setMessages([]);
+    setLastMeta(null);
+    setCallResult(null);
+    setLiveSafetyAlert(null);
+    setLiveMood(4);
+    setLiveEmotion("content");
+    setLiveNote(`Saying hello to ${elderName}...`);
+    void sendToSaathi([]);
+  }
+
+  async function handleCompleteCall() {
+    await saveCallData(messages, { stopPlayback: true });
+  }
+
+  async function handleGrantConsent() {
+    if (!activeProfile?.id) return;
+    setGrantingConsent(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/elders/${activeProfile.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_granted: true }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Could not record consent");
+      }
+      setElderProfiles((prev) =>
+        prev.map((p) =>
+          p.id === activeProfile.id
+            ? { ...p, consent_date: body.consent_date ?? new Date().toISOString() }
+            : p,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record consent");
+    } finally {
+      setGrantingConsent(false);
     }
   }
 
@@ -522,6 +671,9 @@ export default function Home() {
         : "idle";
   const activeProfile = elderProfiles.find(
     (p) => p.name.toLowerCase() === elderName.toLowerCase(),
+  );
+  const consentMissing = Boolean(
+    activeProfile?.id && activeProfile.consent_date === null,
   );
 
   const liveStatusText = recording
@@ -672,7 +824,25 @@ export default function Home() {
                 <select
                   aria-label="Elder profile"
                   value={elderName}
-                  onChange={(e) => setElderName(e.target.value)}
+                  onChange={(e) => {
+                    const nextElder = e.target.value;
+                    if (
+                      messages.some((m) => m.role === "user") &&
+                      savedMessageCountRef.current < messages.length &&
+                      !autoSaveInFlightRef.current
+                    ) {
+                      void saveCallData(messages, {
+                        stopPlayback: true,
+                        targetElderName: elderName,
+                      });
+                    }
+                    callStartedAtRef.current = null;
+                    savedMessageCountRef.current = 0;
+                    setMessages([]);
+                    setCallResult(null);
+                    setLiveSafetyAlert(null);
+                    setElderName(nextElder);
+                  }}
                   disabled={busy || recording}
                   className="bg-transparent font-serif text-lg font-medium text-slate-900 focus:outline-none disabled:opacity-60"
                 >
@@ -725,24 +895,63 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={handleStartCall}
-                  disabled={busy || recording}
+                  disabled={busy || recording || consentMissing}
                   className="rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-stone-50 disabled:opacity-50"
                 >
                   {messages.length === 0 ? "Start Check-in" : "Restart"}
                 </button>
 
-                {messages.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleCompleteCall}
-                    disabled={busy || recording}
-                    className="rounded-full bg-[#0B0B0D] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
-                  >
-                    {completing ? "Saving notes..." : "End & Save Call"}
-                  </button>
-                )}
+                {messages.length > 0 &&
+                  (callResult && savedMessageCountRef.current >= messages.length ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                      Call Saved ✓
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleCompleteCall}
+                      disabled={busy || recording}
+                      className="rounded-full bg-[#0B0B0D] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                    >
+                      {completing ? "Saving notes..." : "End & Save Call"}
+                    </button>
+                  ))}
               </div>
             </div>
+
+            {/* Live Safety Emergency Banner */}
+            {liveSafetyAlert?.triggered && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-3 text-xs text-rose-950"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-rose-900">
+                    {liveSafetyAlert.family_notified
+                      ? "Urgent safety alert sent to family dashboard"
+                      : "Urgent safety trigger detected"}
+                  </p>
+                  <p className="truncate text-[11px] text-rose-700">
+                    {liveSafetyAlert.message}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href="tel:112"
+                    className="rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                  >
+                    Call 112
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLiveSafetyAlert(null)}
+                    className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 hover:bg-rose-100"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Independent Scrollable Dialogue Stream */}
             <section
@@ -751,22 +960,46 @@ export default function Home() {
             >
               {messages.length === 0 ? (
                 <div className="mx-auto flex h-full max-w-sm flex-col items-center justify-center text-center">
+                  <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-[11px] font-semibold text-violet-800">
+                    AI Companion · Private Family Summary
+                  </span>
                   <h2 className="font-serif text-2xl font-medium text-slate-900">
                     Ready to talk with {elderName}
                   </h2>
                   <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                    Tap <strong className="text-slate-700">Start Check-in</strong>{" "}
-                    so Noor greets {elderName} warmly. As {elderName} speaks,
-                    Noor reacts live to every feeling—even as messages scroll.
+                    Noor is an AI check-in companion who greets {elderName} openly
+                    as an AI, saves a gentle wellness summary for family care, and
+                    alerts family immediately if an urgent health issue comes up.
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleStartCall}
-                    disabled={busy || recording}
-                    className="mt-5 rounded-full bg-[#0B0B0D] px-6 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-neutral-800 disabled:opacity-50"
-                  >
-                    Start Today&apos;s Check-in
-                  </button>
+
+                  {consentMissing ? (
+                    <div className="mt-4 w-full rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-950">
+                      <p className="font-semibold">Check-in consent needed</p>
+                      <p className="mt-0.5 text-[11px] text-amber-800">
+                        Please confirm {elderName} agrees to voice check-ins and
+                        family care summaries before starting.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={grantingConsent}
+                        onClick={() => void handleGrantConsent()}
+                        className="mt-2.5 w-full rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                      >
+                        {grantingConsent
+                          ? "Saving consent..."
+                          : "Confirm Consent & Enable Calls"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleStartCall}
+                      disabled={busy || recording}
+                      className="mt-5 rounded-full bg-[#0B0B0D] px-6 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-neutral-800 disabled:opacity-50"
+                    >
+                      Start Today&apos;s Check-in
+                    </button>
+                  )}
                 </div>
               ) : (
                 messages.map((msg, idx) => {

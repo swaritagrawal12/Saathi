@@ -4,12 +4,12 @@ from app.agent.prompt import ElderProfile, MemoryPack, build_system_prompt
 def test_build_system_prompt_defaults() -> None:
     prompt = build_system_prompt()
 
-    assert "Namaste Mummy, Saathi here, your daily AI friend" in prompt
-    assert "daily AI friend" in prompt
+    assert "Namaste Mummy, aapki AI saathi Noor yahan hai" in prompt
+    assert "pyaari si gupshup" in prompt
     assert "under 15 words" in prompt
     assert "feminine self-reference grammar" in prompt
     assert "rahi hoon" in prompt
-    assert "aapki Saathi" in prompt
+    assert "aapki Noor" in prompt
     assert "Never give medical advice or a diagnosis" in prompt
     assert "112" in prompt
     assert "No prior calls yet." in prompt
@@ -38,3 +38,23 @@ def test_build_system_prompt_with_memory_pack_and_goals() -> None:
     assert "Ask how her knee is feeling today." in prompt
     assert "Aarav" in prompt
     assert "Check morning BP tablet." in prompt
+
+
+def test_build_system_prompt_time_of_day_guidance() -> None:
+    morning = build_system_prompt(local_hour=9)
+    assert "before 12 noon" in morning
+    assert "breakfast" in morning
+    assert "morning walk" in morning
+
+    afternoon = build_system_prompt(local_hour=14)
+    assert "12 noon and 4 PM" in afternoon
+    assert "lunch" in afternoon
+
+    early_evening = build_system_prompt(local_hour=17)
+    assert "4 PM and 7 PM" in early_evening
+    assert "evening tea" in early_evening
+
+    night = build_system_prompt(local_hour=20)
+    assert "after 7 PM" in night
+    assert "dinner" in night
+    assert "whole-day summary" in night

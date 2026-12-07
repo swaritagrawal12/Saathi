@@ -116,6 +116,20 @@ class FakeDashboardStore:
                     "updated_at": now,
                 }
             ],
+            "baselines": [
+                {
+                    "signal": "mood",
+                    "label": "Mood",
+                    "avg_14d": 4.2,
+                    "spread": 0.4,
+                    "recent_avg": 4.0,
+                    "sample_count": 5,
+                    "status": "steady",
+                    "unit": "/5",
+                    "note": "Holding steady near 14d baseline (5 calls)",
+                    "updated_at": now,
+                }
+            ],
         }
 
     def list_elders(self) -> list[dict]:
@@ -190,6 +204,30 @@ class FakeDashboardStore:
         self.alert_updates.append((alert_id, status))
         return alert_id == "alert-1"
 
+    def recompute_trends_for_elder(self, *, elder_name: str) -> list[dict] | None:
+        if elder_name.lower() != "mummy":
+            return None
+        now = datetime.now(timezone.utc)
+        return [
+            {
+                "signal": "mood",
+                "label": "Mood",
+                "avg_14d": 4.2,
+                "spread": 0.4,
+                "recent_avg": 4.0,
+                "sample_count": 5,
+                "status": "steady",
+                "unit": "/5",
+                "note": "Holding steady near 14d baseline (5 calls)",
+                "updated_at": now,
+            }
+        ]
+
+    def get_elder_alert_target(self, *, elder_name: str, fallback_email: str = "") -> tuple[str | None, str]:
+        if elder_name.lower() == "mummy":
+            return ("swarit@example.com", "Swarit")
+        return (None, "Family")
+
 
 def test_dashboard_returns_snapshot() -> None:
     app.dependency_overrides[get_memory_store_dependency] = lambda: FakeDashboardStore()
@@ -210,6 +248,8 @@ def test_dashboard_returns_snapshot() -> None:
     assert body["alerts"][0]["status"] == "open"
     assert body["calls"][0]["evidence_quotes"]["meds"] == "BP goli le li"
     assert body["memories"][0]["fact"] == "Enjoys Kishore Kumar songs."
+    assert body["baselines"][0]["signal"] == "mood"
+    assert body["baselines"][0]["status"] == "steady"
 
 
 def test_dashboard_updates_need_and_alert_status() -> None:
@@ -295,3 +335,47 @@ def test_dashboard_returns_503_when_db_unconfigured() -> None:
         app.dependency_overrides.clear()
 
     assert res.status_code == 503
+
+
+def test_dashboard_recompute_trends_endpoint() -> None:
+    fake = FakeDashboardStore()
+    app.dependency_overrides[get_memory_store_dependency] = lambda: fake
+    try:
+        client = TestClient(app)
+        ok_res = client.post("/dashboard/trends/recompute?elder_name=Mummy")
+        missing_res = client.post("/dashboard/trends/recompute?elder_name=Unknown")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert ok_res.status_code == 200
+    assert ok_res.json()[0]["signal"] == "mood"
+    assert ok_res.json()[0]["status"] == "steady"
+    assert missing_res.status_code == 404
+
+
+def test_dashboard_test_email_endpoint() -> None:
+    from app.alerts.email import EmailDeliveryResult
+    from app.api.chat import get_alert_notifier_dependency
+
+    class FakeNotifier:
+        def send_alert_email(self, payload):
+            return EmailDeliveryResult(
+                sent=True,
+                provider="resend",
+                reason="sent",
+                message_id="email_abc",
+            )
+
+    fake = FakeDashboardStore()
+    app.dependency_overrides[get_memory_store_dependency] = lambda: fake
+    app.dependency_overrides[get_alert_notifier_dependency] = lambda: FakeNotifier()
+    try:
+        client = TestClient(app)
+        res = client.post("/dashboard/alerts/test-email?elder_name=Mummy")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    assert res.json()["sent"] is True
+    assert res.json()["recipient"] == "swarit@example.com"
+    assert res.json()["message_id"] == "email_abc"

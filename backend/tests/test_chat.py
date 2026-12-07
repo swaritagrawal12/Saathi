@@ -28,7 +28,7 @@ class FakeLLMClient:
         self.last_system_prompt = system_prompt
         self.last_messages = messages
         return LLMResult(
-            text="Namaste Dadi, Saathi here, your daily AI friend. Aaj kaisi hain aap?",
+            text="Namaste Dadi, aapki AI saathi Noor yahan hai. Chaliye, aaj ki pyaari si gupshup shuru karein?",
             model=model or "fake-gemini",
             latency_ms=42,
         )
@@ -95,7 +95,7 @@ def test_chat_endpoint_builds_prompt_and_returns_reply() -> None:
 
     assert response.status_code == 200
     body = response.json()
-    assert "Saathi here" in body["reply"]
+    assert "Noor yahan hai" in body["reply"]
     assert body["model"] == "fake-gemini"
     assert body["latency_ms"] == 42
     assert body["memory_loaded"] is False
@@ -131,3 +131,28 @@ def test_chat_endpoint_injects_loaded_memory_pack() -> None:
     assert fake_store.last_embedding == [0.25, 0.5, 0.75]
     assert "Ask how her right knee feels today." in fake_llm.last_system_prompt
     assert "Kishore Kumar" in fake_llm.last_system_prompt
+
+
+def test_chat_endpoint_passes_local_hour_to_prompt() -> None:
+    fake_llm = FakeLLMClient()
+    app.dependency_overrides[get_llm_dependency] = lambda: fake_llm
+    app.dependency_overrides[get_memory_store_dependency] = lambda: None
+    app.dependency_overrides[get_embedding_dependency] = lambda: None
+    try:
+        client = TestClient(app)
+        res = client.post(
+            "/chat",
+            json={
+                "elder_name": "Mummy",
+                "family_contact_name": "Swarit",
+                "messages": [],
+                "local_hour": 20,
+                "local_time_label": "8:15 PM",
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    assert "8:15 PM" in fake_llm.last_system_prompt
+    assert "whole-day summary" in fake_llm.last_system_prompt

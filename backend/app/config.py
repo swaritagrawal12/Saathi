@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
 
+    resend_api_key: str = ""
+    alert_from_email: str = "Saathi Care <onboarding@resend.dev>"
+    alert_fallback_email: str = ""
+
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV_FILE,
         env_file_encoding="utf-8",

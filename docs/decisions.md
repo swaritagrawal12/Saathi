@@ -49,3 +49,13 @@ A running log of key technical, product, and ethical choices—and why we made t
 - **Date:** 2026-12-06
 - **Decision:** Store `elders`, `calls`, `call_signals`, `memories`, `baselines`, and `alerts` in Supabase Postgres (`ap-south-1`), using `extensions.vector(768)` (`gemini-embedding-001`) with an HNSW cosine index and RLS enabled on all tables. Bound pre-call context via `trim_memory_pack_to_budget(max_tokens=1000)` prioritizing profile + open follow-ups over older semantic memories.
 - **Why:** 768 dimensions stays well below `pgvector`'s 2,000-dim HNSW limit while cutting storage 4×. Token-budgeting keeps prompts fast (~556–753 ms live) and predictable as call history grows.
+
+## ADR-010: Deterministic Live Safety Hook + 14-Day Personal Trend Engine (Week 5)
+- **Date:** 2026-12-07
+- **Decision:** Add a zero-latency bilingual safety rule engine (`evaluate_live_safety`) inside `POST /chat` that persists deduplicated `live_emergency` alerts immediately, and compute rolling 14-day personal baselines (`mood`, `meds_adherence`, `sleep_quality`, `meals_quality`, `pain_reports`, `confusion_markers`) plus multi-call anomaly alerts (`mood_drop`, `meds_streak`, `sleep_decline`, `pain_recurring`, `confusion_pattern`, `missed_calls`) into `public.baselines` and `public.alerts` after every completed call and via `POST /dashboard/trends/recompute`.
+- **Why:** Single-call keyword flags catch acute emergencies, while comparing the latest 3 calls against an elder's own prior 14-day baseline catches gradual shifts (missed medicine streaks, declining mood/sleep, recurring pain) without requiring extra LLM calls or hallucination risk.
+
+## ADR-011: Resend Email Alerts, Explicit Consent Gate, Time-Aware Noor Persona & Auto-Save
+- **Date:** 2026-12-07
+- **Decision:** Add `ResendEmailNotifier` (dispatched on live safety triggers, red flags, and newly opened/escalated trend alerts when `RESEND_API_KEY` + contact/fallback email are configured), expose explicit elder consent gating (`consent_date` toggle + HTTP 403 block in `/chat` when paused + visible AI-companion disclosure card on `/`), inject time-of-day check-in rules (`before 12 PM` breakfast/walk, `12–4 PM` lunch, `4–7 PM` evening tea, `after 7 PM` dinner + whole-day summary), shift persona greeting to Option 5 Noor Hinglish, and auto-save transcripts on farewell cues or tab leave.
+- **Why:** Completes Week 5 safety, consent transparency, external family alerting, and effortless end-of-call persistence without adding required database migrations or breaking unconfigured local dev environments.

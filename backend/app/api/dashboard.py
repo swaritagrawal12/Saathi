@@ -4,7 +4,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from app.api.chat import get_memory_store_dependency
+from app.alerts.email import AlertNotifier, EmailAlertPayload
+from app.api.chat import get_alert_notifier_dependency, get_memory_store_dependency
+from app.config import Settings, get_settings
 from app.extractor.schema import DailyActivity, ElderNeed
 from app.memory.store import MemoryStore
 
@@ -21,6 +23,7 @@ class ElderInfo(BaseModel):
     family_contacts: list[dict[str, Any]] = Field(default_factory=list)
     avatar_url: str | None = None
     phone: str | None = None
+    consent_date: datetime | None = None
 
 
 class CreateElderRequest(BaseModel):
@@ -31,8 +34,10 @@ class CreateElderRequest(BaseModel):
     interests: list[str] = Field(default_factory=list)
     family_contact_name: str = Field(default="Swarit", min_length=1, max_length=80)
     family_relation: str = Field(default="family", min_length=1, max_length=40)
+    family_contact_email: str | None = Field(default=None, max_length=160)
     avatar_url: str | None = None
     phone: str | None = Field(default=None, max_length=30)
+    consent_granted: bool = True
 
     @field_validator("name")
     @classmethod
@@ -50,6 +55,8 @@ class UpdateElderProfileRequest(BaseModel):
     medicines: list[str] | None = None
     interests: list[str] | None = None
     phone: str | None = Field(default=None, max_length=30)
+    consent_granted: bool | None = None
+    family_alert_email: str | None = Field(default=None, max_length=160)
 
 
 class DashboardCall(BaseModel):
@@ -86,8 +93,22 @@ class DashboardAlert(BaseModel):
     type: str
     severity: str
     message: str
+    evidence_call_ids: list[str] = Field(default_factory=list)
     status: str
     created_at: datetime
+
+
+class DashboardBaseline(BaseModel):
+    signal: str
+    label: str
+    avg_14d: float | None = None
+    spread: float | None = None
+    recent_avg: float | None = None
+    sample_count: int = 0
+    status: Literal["steady", "improving", "watch", "insufficient_data"] = "insufficient_data"
+    unit: str = ""
+    note: str = ""
+    updated_at: datetime | None = None
 
 
 class DashboardNeed(BaseModel):
@@ -148,6 +169,7 @@ class DashboardResponse(BaseModel):
     alerts: list[DashboardAlert] = Field(default_factory=list)
     needs: list[DashboardNeed] = Field(default_factory=list)
     reminders: list[DashboardReminder] = Field(default_factory=list)
+    baselines: list[DashboardBaseline] = Field(default_factory=list)
 
 
 @router.get("", response_model=DashboardResponse)
@@ -187,17 +209,22 @@ def create_elder(
     if memory_store is None:
         raise HTTPException(status_code=503, detail="Database is not configured.")
     try:
+        contact: dict[str, Any] = {
+            "name": payload.family_contact_name,
+            "relation": payload.family_relation,
+        }
+        if payload.family_contact_email and payload.family_contact_email.strip():
+            contact["email"] = payload.family_contact_email.strip()
         row = memory_store.create_elder(
             name=payload.name,
             preferred_language=payload.preferred_language,
             call_time=payload.call_time,
             medicines=payload.medicines,
             interests=payload.interests,
-            family_contacts=[
-                {"name": payload.family_contact_name, "relation": payload.family_relation}
-            ],
+            family_contacts=[contact],
             avatar_url=payload.avatar_url,
             phone=payload.phone,
+            consent_granted=payload.consent_granted,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -210,7 +237,7 @@ def update_elder_profile(
     payload: UpdateElderProfileRequest,
     memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
 ) -> ElderInfo:
-    """Update an elder's photo or profile details."""
+    """Update an elder's photo, consent, alert email, or profile details."""
     if memory_store is None:
         raise HTTPException(status_code=503, detail="Database is not configured.")
     row = memory_store.update_elder_profile(
@@ -221,6 +248,8 @@ def update_elder_profile(
         medicines=payload.medicines,
         interests=payload.interests,
         phone=payload.phone,
+        consent_granted=payload.consent_granted,
+        family_alert_email=payload.family_alert_email,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Elder profile not found")
@@ -301,3 +330,55 @@ def update_alert_status(
     if not updated:
         raise HTTPException(status_code=404, detail="Alert not found")
     return {"id": alert_id, "status": payload.status}
+
+
+@router.post("/trends/recompute", response_model=list[DashboardBaseline])
+def recompute_trends(
+    elder_name: str = Query(default="Mummy", min_length=1, max_length=80),
+    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
+) -> list[DashboardBaseline]:
+    """Recompute 14-day personal baselines and pattern alerts for an elder."""
+    if memory_store is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    rows = memory_store.recompute_trends_for_elder(elder_name=elder_name)
+    if rows is None:
+        raise HTTPException(status_code=404, detail=f"Elder profile '{elder_name}' not found.")
+    return [DashboardBaseline.model_validate(r) for r in rows]
+
+
+@router.post("/alerts/test-email")
+def send_test_alert_email(
+    elder_name: str = Query(default="Mummy", min_length=1, max_length=80),
+    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
+    notifier: AlertNotifier = Depends(get_alert_notifier_dependency),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Send a test family alert email via Resend for the selected elder profile."""
+    if memory_store is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    recipient, contact_name = memory_store.get_elder_alert_target(
+        elder_name=elder_name,
+        fallback_email=settings.alert_fallback_email,
+    )
+    if not recipient:
+        return {
+            "sent": False,
+            "recipient": None,
+            "reason": "Save a family alert email on this elder profile first.",
+        }
+    result = notifier.send_alert_email(
+        EmailAlertPayload(
+            elder_name=elder_name,
+            recipient_email=recipient,
+            family_contact_name=contact_name,
+            alert_type="test_alert",
+            severity="warning",
+            message=f"Test email alert configured cleanly for {elder_name}.",
+        )
+    )
+    return {
+        "sent": result.sent,
+        "recipient": recipient,
+        "reason": result.reason,
+        "message_id": result.message_id,
+    }

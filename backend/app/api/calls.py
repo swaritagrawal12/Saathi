@@ -6,8 +6,10 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from app.alerts.email import AlertNotifier
 from app.api.chat import (
     MessageItem,
+    get_alert_notifier_dependency,
     get_embedding_dependency,
     get_memory_store_dependency,
 )
@@ -118,6 +120,8 @@ def complete_call(
     extractor: SignalExtractor = Depends(get_extractor_dependency),
     memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
     embedder: EmbeddingClient | None = Depends(get_embedding_dependency),
+    notifier: AlertNotifier = Depends(get_alert_notifier_dependency),
+    settings: Settings = Depends(get_settings),
 ) -> CompleteCallResponse:
     """Extract structured signals from a completed call and persist to Supabase."""
     open_followups: list[str] = []
@@ -145,7 +149,7 @@ def complete_call(
     saved_to_db = False
     if memory_store is not None:
         try:
-            call_id = memory_store.save_call_extraction(
+            save_kwargs = dict(
                 elder_name=payload.elder_name,
                 family_contact_name=payload.family_contact_name,
                 transcript=[{"role": m.role, "content": m.content} for m in payload.messages],
@@ -153,6 +157,10 @@ def complete_call(
                 extraction=extraction,
                 embedder=embedder,
             )
+            if hasattr(memory_store, "_persist_trends_for_elder_id"):
+                save_kwargs["notifier"] = notifier
+                save_kwargs["fallback_email"] = settings.alert_fallback_email
+            call_id = memory_store.save_call_extraction(**save_kwargs)
             saved_to_db = call_id is not None
         except Exception:
             logger.warning("Failed to persist extracted call to Postgres", exc_info=True)
