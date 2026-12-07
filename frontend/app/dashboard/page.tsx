@@ -739,6 +739,9 @@ export default function DashboardPage() {
   const [remInstruction, setRemInstruction] = useState("");
   const [remCategory, setRemCategory] = useState<ReminderCategory>("medicine");
   const [remAt, setRemAt] = useState("");
+  const [remTimeSlot, setRemTimeSlot] = useState<
+    "next" | "today_6pm" | "tomorrow_10am" | "custom"
+  >("next");
   const [remRecurrence, setRemRecurrence] = useState<"once" | "daily">("once");
   const [savingReminder, setSavingReminder] = useState(false);
 
@@ -1117,6 +1120,7 @@ export default function DashboardPage() {
       );
       setRemInstruction("");
       setRemAt("");
+      setRemTimeSlot("next");
       setNavSection("reminders");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create reminder");
@@ -2722,84 +2726,190 @@ export default function DashboardPage() {
               </section>
             </div>
 
-            {/* Right 5 Cols: Set Reminder Call Scheduler */}
+            {/* Right 5 Cols: Option A — Noor Live Script Studio */}
             <div className="space-y-4 lg:col-span-5">
-              <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+              <section className="rounded-[24px] border border-[#DCD8F2] bg-white p-5 shadow-[0_12px_30px_rgba(30,27,75,0.06)]">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h2 className="font-serif text-lg font-medium text-slate-900">
-                      Set Reminder Call &amp; Instructions
+                      Noor Script &amp; Reminder Studio
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Remind {elderName} about medicines, walking, or family tasks
+                      Queue gentle instructions for {elderName}&apos;s next call
                     </p>
                   </div>
-                  <span className="rounded-full bg-[#F5F994] px-2.5 py-0.5 text-[11px] font-semibold text-slate-900">
-                    {scheduledRemindersCount} active
+                  <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
+                    {scheduledRemindersCount} queued
                   </span>
                 </div>
 
-                <form onSubmit={handleCreateReminder} className="mt-3.5 space-y-2.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {QUICK_REMINDER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setRemCategory(preset.category);
-                          setRemInstruction(preset.text);
-                        }}
-                        className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        + {preset.label}
-                      </button>
-                    ))}
+                {/* Live Noor Speech Preview */}
+                <div className="mt-3.5 flex items-start gap-3 rounded-2xl bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#7C6FFF] p-3.5 text-white shadow-xs">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-white bg-[#FEF08A] text-xs font-extrabold text-indigo-950">
+                    N
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-100">
+                      How Noor will say it aloud
+                    </p>
+                    <p className="mt-0.5 text-xs font-medium leading-relaxed text-white">
+                      {remInstruction.trim()
+                        ? `"${elderName}, pyaar se yaad dila rahi hoon — ${remInstruction.trim()}"`
+                        : remCategory === "medicine"
+                          ? `"${elderName}, aapki dawai aur paani samay se ho gaya na?"`
+                          : remCategory === "walk"
+                            ? `"${elderName}, agar tabiyat theek lage toh thodi der walk zaroor kijiyega!"`
+                            : remCategory === "meal"
+                              ? `"${elderName}, aaj khana aur paani achhe se liya aapne?"`
+                              : remCategory === "appointment"
+                                ? `"${elderName}, doctor visit ke baare mein yaad dilana tha!"`
+                                : `"Type or tap a preset below — main ${elderName} se pyaar se pooch lungi."`}
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCreateReminder} className="mt-4 space-y-3.5">
+                  {/* Step 1: Visual Topic Pills */}
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-bold text-slate-600">
+                      1. Choose Topic
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          "medicine",
+                          "walk",
+                          "meal",
+                          "appointment",
+                          "routine",
+                        ] as ReminderCategory[]
+                      ).map((cat) => {
+                        const meta = REMINDER_CATEGORY_META[cat];
+                        const active = remCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setRemCategory(cat)}
+                            className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                              active
+                                ? "bg-[#5B4EF5] text-white shadow-2xs"
+                                : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            {meta.icon} {meta.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <textarea
-                    rows={2}
-                    value={remInstruction}
-                    onChange={(e) => setRemInstruction(e.target.value)}
-                    placeholder={`e.g. "Remind ${elderName} to take her evening meds & go for a walk"`}
-                    className="w-full rounded-2xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-xs text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
-                    required
-                  />
+                  {/* Quick 1-Tap Presets + Instruction Input */}
+                  <div>
+                    <div className="mb-1.5 flex flex-wrap gap-1.5">
+                      {QUICK_REMINDER_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setRemCategory(preset.category);
+                            setRemInstruction(preset.text);
+                          }}
+                          className="rounded-full border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-0.5 text-[11px] font-medium text-indigo-900 transition hover:bg-indigo-100"
+                        >
+                          + {preset.label}
+                        </button>
+                      ))}
+                    </div>
 
-                  <div className="grid gap-2 sm:grid-cols-3">
-                    <select
-                      aria-label="Reminder category"
-                      value={remCategory}
-                      onChange={(e) =>
-                        setRemCategory(e.target.value as ReminderCategory)
-                      }
-                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                    >
-                      <option value="medicine">💊 Medicine</option>
-                      <option value="walk">🚶 Walk</option>
-                      <option value="meal">🍽️ Meal</option>
-                      <option value="appointment">🩺 Doctor</option>
-                      <option value="routine">🔔 Routine</option>
-                    </select>
-
-                    <input
-                      type="datetime-local"
-                      aria-label="Reminder call date and time"
-                      value={remAt}
-                      onChange={(e) => setRemAt(e.target.value)}
-                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                    <textarea
+                      rows={2}
+                      value={remInstruction}
+                      onChange={(e) => setRemInstruction(e.target.value)}
+                      placeholder={`Tell Noor what to remind ${elderName} (e.g. evening Vitamin D after meals)...`}
+                      className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#5B4EF5] focus:bg-white focus:outline-none"
+                      required
                     />
+                  </div>
 
-                    <select
-                      aria-label="Reminder frequency"
-                      value={remRecurrence}
-                      onChange={(e) =>
-                        setRemRecurrence(e.target.value as "once" | "daily")
-                      }
-                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                    >
-                      <option value="once">One-time</option>
-                      <option value="daily">Daily</option>
-                    </select>
+                  {/* Step 2: Quick Timing Chips & Recurrence Segment */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold text-slate-600">
+                      2. When should Noor remind?
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ["next", "Next Call"],
+                          ["today_6pm", "Today 6 PM"],
+                          ["tomorrow_10am", "Tomorrow 10 AM"],
+                          ["custom", "Custom Date"],
+                        ] as const
+                      ).map(([slot, label]) => (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => {
+                            setRemTimeSlot(slot);
+                            if (slot === "next") {
+                              setRemAt("");
+                            } else if (slot === "today_6pm") {
+                              const dt = new Date();
+                              const y = dt.getFullYear();
+                              const m = String(dt.getMonth() + 1).padStart(2, "0");
+                              const d = String(dt.getDate()).padStart(2, "0");
+                              setRemAt(`${y}-${m}-${d}T18:00`);
+                            } else if (slot === "tomorrow_10am") {
+                              const dt = new Date();
+                              dt.setDate(dt.getDate() + 1);
+                              const y = dt.getFullYear();
+                              const m = String(dt.getMonth() + 1).padStart(2, "0");
+                              const d = String(dt.getDate()).padStart(2, "0");
+                              setRemAt(`${y}-${m}-${d}T10:00`);
+                            }
+                          }}
+                          className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                            remTimeSlot === slot
+                              ? "bg-[#0B0B0D] text-white"
+                              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {remTimeSlot === "custom" && (
+                      <input
+                        type="datetime-local"
+                        aria-label="Reminder call date and time"
+                        value={remAt}
+                        onChange={(e) => setRemAt(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#5B4EF5] focus:outline-none"
+                      />
+                    )}
+
+                    <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1 text-xs font-semibold">
+                      {(
+                        [
+                          ["once", "One-time"],
+                          ["daily", "Daily Repeat"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setRemRecurrence(mode)}
+                          className={`rounded-full py-1.5 transition ${
+                            remRecurrence === mode
+                              ? "bg-white text-slate-950 shadow-2xs"
+                              : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <button
@@ -2807,30 +2917,43 @@ export default function DashboardPage() {
                     disabled={savingReminder || !remInstruction.trim()}
                     className="w-full rounded-full bg-[#0B0B0D] py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
                   >
-                    {savingReminder ? "Scheduling..." : "Schedule Reminder Call"}
+                    {savingReminder
+                      ? "Queueing..."
+                      : "Queue Instruction for Noor →"}
                   </button>
                 </form>
 
-                {/* Preview of upcoming reminders */}
+                {/* Queued Reminder Cards */}
                 {visibleReminders.length > 0 && (
                   <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                      Next up for {elderName}
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                      Queued for {elderName}&apos;s Calls
                     </p>
                     {visibleReminders.slice(0, 3).map((rem) => (
                       <div
                         key={`preview-${rem.id}`}
-                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50/90 px-3 py-2.5 text-xs"
                       >
-                        <span className="truncate font-medium text-slate-800">
-                          {REMINDER_CATEGORY_META[rem.category]?.icon} {rem.instruction}
-                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-900">
+                            {REMINDER_CATEGORY_META[rem.category]?.icon}{" "}
+                            {rem.instruction}
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-slate-500">
+                            {rem.recurrence === "daily" ? "Daily" : "One-time"} ·{" "}
+                            {rem.remind_at
+                              ? formatDateTime(rem.remind_at)
+                              : "Next check-in"}
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleUpdateReminderStatus(rem.id, "completed")}
-                          className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 shadow-2xs"
+                          onClick={() =>
+                            handleUpdateReminderStatus(rem.id, "completed")
+                          }
+                          className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700 shadow-2xs hover:bg-emerald-50 hover:text-emerald-800"
                         >
-                          Done
+                          ✓ Done
                         </button>
                       </div>
                     ))}
