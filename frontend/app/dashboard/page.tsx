@@ -730,6 +730,10 @@ export default function DashboardPage() {
   const [showPastReminders, setShowPastReminders] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [recomputingTrends, setRecomputingTrends] = useState(false);
+  const [noorGuideTopic, setNoorGuideTopic] = useState<
+    "brief" | "watch" | "needs" | "remind"
+  >("brief");
+  const [noorPokedCount, setNoorPokedCount] = useState(0);
 
   // Reminder creation form state
   const [remInstruction, setRemInstruction] = useState("");
@@ -1266,10 +1270,6 @@ export default function DashboardPage() {
       : 0;
 
   const openAlerts = (data?.alerts ?? []).filter((a) => a.status !== "resolved");
-  const recentFlagCalls = (data?.calls ?? []).filter(
-    (c) => c.red_flags.length > 0 || c.pain_sites.length > 0,
-  );
-  const hasAnySafetySignal = openAlerts.length > 0 || recentFlagCalls.length > 0;
 
   const sleepGoodPct =
     weeklyTracker.loggedSleepDays > 0
@@ -1354,6 +1354,119 @@ export default function DashboardPage() {
     .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
     .join(" ");
   const limeAreaPath = `${limeLinePath} L 220 74 L 10 74 Z`;
+
+  const watchBaselines = (data?.baselines ?? []).filter(
+    (b) => b.status === "watch",
+  );
+  const steadyBaselinesCount = (data?.baselines ?? []).filter(
+    (b) => b.status === "steady" || b.status === "improving",
+  ).length;
+  const buildingBaselinesCount = (data?.baselines ?? []).filter(
+    (b) => b.status === "insufficient_data",
+  ).length;
+
+  const wellbeingScore = (() => {
+    if (!latestCall) return null;
+    const moodPart = latestCall.mood !== null ? (latestCall.mood / 5) * 40 : 28;
+    const medsPart = (weeklyTracker.medsAdherencePct / 100) * 25;
+    const sleepPart =
+      ((weeklyTracker.loggedSleepDays > 0 ? sleepGoodPct : 75) / 100) * 20;
+    const actPart =
+      ((activityRollup.items.length > 0 ? dailyWorkPct : 75) / 100) * 15;
+    return Math.min(100, Math.max(20, Math.round(moodPart + medsPart + sleepPart + actPart)));
+  })();
+
+  const primaryContactName = (() => {
+    const first = data?.elder?.family_contacts?.[0] as
+      | { name?: unknown }
+      | undefined;
+    return typeof first?.name === "string" && first.name.trim()
+      ? first.name.trim()
+      : "Swarit";
+  })();
+
+  const primaryContactEmail = (() => {
+    const first = data?.elder?.family_contacts?.[0] as
+      | { email?: unknown }
+      | undefined;
+    return typeof first?.email === "string" ? first.email.trim() : "";
+  })();
+
+  const activeWatch = watchBaselines[0] ?? null;
+  const topNeed = visibleNeeds.find((n) => n.status === "open") ?? visibleNeeds[0] ?? null;
+  const topReminder =
+    visibleReminders.find((r) => r.status === "scheduled") ??
+    visibleReminders[0] ??
+    null;
+
+  const noorGuideLine =
+    noorPokedCount > 0 && noorGuideTopic === "brief"
+      ? `Main bilkul yahan hoon ${primaryContactName}! Kisi bhi chip par tap karein ya seedha check-in shuru karein.`
+      : noorGuideTopic === "watch"
+        ? activeWatch
+          ? `${data?.elder?.name ?? elderName} ka ${activeWatch.label.toLowerCase()} abhi watch par hai (${activeWatch.note}). Agli call mein main aaraam se poochungi.`
+          : `Abhi sabhi 14-day signals bilkul steady chal rahe hain! Koi tension ki baat nahi hai.`
+        : noorGuideTopic === "needs"
+          ? topNeed
+            ? `${data?.elder?.name ?? elderName} ne "${topNeed.item}" ke baare mein bataya hai — neeche Needs list mein ready hai.`
+            : `Abhi koi pending need nahi hai — sab kuch up-to-date hai!`
+          : noorGuideTopic === "remind"
+            ? topReminder
+              ? `Main agli call mein "${topReminder.instruction}" zaroor yaad dila dungi!`
+              : `Aap right side scheduler se koi bhi naya reminder set kar sakte hain — main pyaar se pooch lungi.`
+            : latestCall
+              ? `Main Noor hoon — ${data?.elder?.name ?? elderName} abhi ${latestMoodMeta.label} hain. ${
+                  openAlerts.length > 0
+                    ? `${openAlerts.length} alert par ek nazar daal lein.`
+                    : topReminder
+                      ? `Agli call mein "${topReminder.instruction}" cover karungi.`
+                      : "Sab kuch steady chal raha hai!"
+                }`
+              : `Namaste ${primaryContactName}! Pehli check-in call shuru karein, main poori report yahan bana dungi.`;
+
+  const spotlightContent =
+    noorGuideTopic === "watch"
+      ? {
+          badge: "Noor Spotlight · 14d Baseline Watch",
+          title: activeWatch
+            ? `${activeWatch.label}: Shift Detected`
+            : "All 14-Day Baselines Steady",
+          subtitle: activeWatch
+            ? activeWatch.note
+            : "Mood, sleep, medicines, and appetite are holding close to personal norms.",
+          chip: `${watchBaselines.length} watch`,
+        }
+      : noorGuideTopic === "needs"
+        ? {
+            badge: `Noor Spotlight · Open Needs (${openNeedsCount})`,
+            title: topNeed ? topNeed.item : "No Pending Elder Needs",
+            subtitle: topNeed?.quote
+              ? `"${topNeed.quote}"`
+              : "Items requested during calls appear here automatically.",
+            chip: topNeed ? topNeed.category.replace("_", " ") : "All clear",
+          }
+        : noorGuideTopic === "remind"
+          ? {
+              badge: `Noor Spotlight · Scheduled Reminders (${scheduledRemindersCount})`,
+              title: topReminder
+                ? topReminder.instruction
+                : "No Scheduled Reminders",
+              subtitle: topReminder
+                ? `Noor weaves this (${topReminder.recurrence}) reminder gently into the next call.`
+                : "Add a medicine, walk, or doctor note below.",
+              chip: topReminder ? topReminder.category : "Ready",
+            }
+          : {
+              badge: "Noor Spotlight · Latest Check-in",
+              title: latestCall
+                ? `${latestCall.mood ? `Mood ${latestCall.mood}/5 (${latestMoodMeta.label})` : "Recent Check-in Logged"}`
+                : "Ready for Today's Check-in",
+              subtitle:
+                latestCall?.mood_reason ||
+                latestCall?.summary ||
+                latestMoodMeta.fallbackReason,
+              chip: latestCall ? formatDateTime(latestCall.started_at) : "New profile",
+            };
 
   return (
     <div className="min-h-screen bg-[#E4E6E9] pb-24 text-slate-900 md:p-4 lg:p-6">
@@ -1601,264 +1714,267 @@ export default function DashboardPage() {
           </div>
         </aside>
 
-        {/* Main Light Bento Workspace */}
-        <div className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-6">
-          {/* Clean Top Bar: Start Check-in Call Only (plus mobile fallback selector) */}
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 md:hidden">
-              <select
-                aria-label="Elder profile"
-                value={elderName}
-                onChange={(e) => {
-                  setElderName(e.target.value);
-                  setLoading(true);
-                  setError(null);
-                  setExpandedMoodIds({});
-                }}
-                className="rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700"
-              >
-                {profileOptions.map((profile) => (
-                  <option key={profile.id} value={profile.name}>
-                    {profile.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setShowAddElder(true)}
-                className="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-              >
-                + Add
-              </button>
-            </div>
+        {/* Main Vivid Bento Workspace (Option 1: Nixtio Peeking Hero + Overlapping Cards) */}
+        <div className="min-w-0 flex-1 bg-[#F5F4FB]">
+          {/* Vivid Electric-Violet Noor Peeking Hero */}
+          <section className="relative overflow-hidden bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#9486FF] px-4 pb-14 pt-5 text-white sm:px-7 sm:pt-6">
+            {/* Top Bar inside Hero */}
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 md:hidden">
+                <select
+                  aria-label="Elder profile"
+                  value={elderName}
+                  onChange={(e) => {
+                    setElderName(e.target.value);
+                    setLoading(true);
+                    setError(null);
+                    setExpandedMoodIds({});
+                  }}
+                  className="rounded-full border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-xs"
+                >
+                  {profileOptions.map((profile) => (
+                    <option key={profile.id} value={profile.name} className="text-slate-900">
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowAddElder(true)}
+                  className="rounded-full border border-white/25 bg-white/15 px-3 py-2 text-xs font-semibold text-white"
+                >
+                  + Add
+                </button>
+              </div>
 
-            <div className="hidden md:block">
-              <p className="text-xs font-medium text-slate-500">
-                Saathi Family Care · {data?.elder?.name ?? elderName}
-              </p>
-            </div>
-
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={openDirectCallModal}
-                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-600/20 bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
-              >
-                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Call {data?.elder?.name ?? elderName}
-              </button>
-
-              <Link
-                href={`/?elder=${encodeURIComponent(elderName)}`}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0D] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-neutral-800"
-              >
-                Start AI Check-in
-              </Link>
-            </div>
-          </div>
-
-          {error && (
-            <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-              {error}
-            </div>
-          )}
-
-          {/* Top Hero Row: Lavender Personalized Card (Design 1) + 3 Color-Blocked Cards (Design 2) */}
-          <div className="mb-5 grid gap-4 lg:grid-cols-12">
-            {/* Lavender Greeting & Mood Card (Design 1) */}
-            <section className="relative flex flex-col justify-between overflow-hidden rounded-[26px] bg-gradient-to-br from-[#DEC7FE] via-[#EADCFD] to-[#F3EAFF] p-5 sm:p-6 lg:col-span-6">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="rounded-full bg-[#0B0B0D] px-3 py-1 text-[11px] font-semibold text-white">
-                    {data?.elder?.preferred_language ?? "Hinglish"} · Daily{" "}
-                    {data?.elder?.call_time ?? "10:00"}
+              <div className="hidden items-center gap-2 md:flex">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
+                  Noor Live Care Guide · {data?.elder?.preferred_language ?? "Hinglish"} ·{" "}
+                  {data?.elder?.call_time ?? "10:00"}
+                </span>
+                {openAlerts.length > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs">
+                    {openAlerts.length} Alert{openAlerts.length > 1 ? "s" : ""}
                   </span>
+                )}
+              </div>
+
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openDirectCallModal}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/30"
+                >
+                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  Call {data?.elder?.name ?? elderName}
+                </button>
+
+                <Link
+                  href={`/?elder=${encodeURIComponent(elderName)}`}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-neutral-800"
+                >
+                  Start AI Check-in
+                </Link>
+              </div>
+            </div>
+
+            {error && (
+              <div className="mb-4 rounded-2xl border border-rose-300/60 bg-rose-950/60 px-4 py-3 text-xs text-rose-100">
+                {error}
+              </div>
+            )}
+
+            {/* Hero Greeting + Guide Chips + Exact Noor Peeking Over Overlapping Cards */}
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+              <div className="max-w-xl">
+                <div className="flex items-center gap-3">
+                  <ElderAvatar
+                    name={data?.elder?.name ?? elderName}
+                    avatarUrl={data?.elder?.avatar_url}
+                    sizeClass="h-14 w-14 text-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleMoodDetails("hero")}
+                    title="Click to inspect Noor's mood analysis"
+                    className="inline-flex shrink-0 items-center justify-center transition hover:scale-105 focus:outline-none"
+                  >
+                    <NoorMoodEmoji mood={latestCall?.mood ?? null} sizeClass="h-14 w-14" />
+                  </button>
+                  <div>
+                    <p className="text-xs font-medium text-indigo-100">
+                      Namaste {primaryContactName}
+                    </p>
+                    <h1 className="font-serif text-2xl font-medium leading-tight tracking-tight text-white sm:text-[32px]">
+                      {data?.elder?.name ?? elderName} is{" "}
+                      <span className="italic text-[#FEF08A]">
+                        {latestMoodMeta.label}
+                      </span>
+                    </h1>
+                  </div>
                 </div>
 
-                {/* Big Elder Photo + Large Mood Emoji + Big Interactive Noor Companion */}
-                <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-1 flex-wrap items-center gap-3.5">
-                    <ElderAvatar
-                      name={data?.elder?.name ?? elderName}
-                      avatarUrl={data?.elder?.avatar_url}
-                      sizeClass="h-20 w-20 text-2xl"
-                    />
+                <p className="mt-3 text-sm leading-relaxed text-indigo-50">
+                  {noorGuideLine}
+                </p>
 
+                <div className="mt-3.5 flex flex-wrap gap-2">
+                  {(
+                    [
+                      ["brief", "Daily Brief"],
+                      ["watch", `14d Watch (${watchBaselines.length})`],
+                      ["needs", `Open Needs (${openNeedsCount})`],
+                      ["remind", `Reminders (${scheduledRemindersCount})`],
+                    ] as const
+                  ).map(([topic, label]) => (
                     <button
+                      key={topic}
                       type="button"
-                      onClick={() => toggleMoodDetails("hero")}
-                      title="Click to see how Saathi interpreted this mood"
-                      className="inline-flex shrink-0 items-center justify-center transition hover:scale-105 focus:outline-none"
+                      onClick={() => setNoorGuideTopic(topic)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        noorGuideTopic === topic
+                          ? "bg-white text-[#3730A3] shadow-xs"
+                          : "bg-white/15 text-white hover:bg-white/25"
+                      }`}
                     >
-                      <NoorMoodEmoji
-                        mood={latestCall?.mood ?? null}
-                        sizeClass="h-20 w-20"
-                      />
+                      {label}
                     </button>
-
-                    <div className="min-w-[170px] flex-1">
-                      <h1 className="font-serif text-2xl font-medium leading-snug tracking-tight text-slate-900 sm:text-[26px]">
-                        Hello, {data?.elder?.name ?? elderName} is{" "}
-                        <span className={`italic ${latestMoodMeta.accentText}`}>
-                          {latestMoodMeta.label}
-                        </span>
-                      </h1>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-700/90">
-                        {latestCall?.summary ||
-                          "Complete a check-in call to generate live mood and wellness signals."}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Large Interactive Companion Character beside Hero */}
-                  <div className="flex shrink-0 flex-col items-center rounded-3xl border border-white/80 bg-white/55 px-3 py-2.5 shadow-xs">
-                    <SaathiCompanion
-                      mood={latestCall?.mood ?? null}
-                      state="idle"
-                      elderName={elderName}
-                      sizeClass="h-32 w-32 sm:h-36 sm:w-36"
-                      onClick={() => toggleMoodDetails("hero")}
-                    />
-                  </div>
+                  ))}
                 </div>
               </div>
 
-              {/* White Metric Pills (Design 1) + Expandable Mood Explanation */}
-              <div className="mt-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleMoodDetails("hero")}
-                      className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-white"
-                    >
-                      Confidence:{" "}
+              {/* Exact Noor Character Peeking Above the White Bento Sheet */}
+              <div className="relative z-20 -mb-11 flex shrink-0 flex-col items-center self-center sm:self-end">
+                <SaathiCompanion
+                  mood={latestCall?.mood ?? null}
+                  state="idle"
+                  elderName={elderName}
+                  sizeClass="h-36 w-36 sm:h-44 sm:w-44"
+                  onClick={() => {
+                    setNoorPokedCount((c) => c + 1);
+                    setNoorGuideTopic("brief");
+                    toggleMoodDetails("hero");
+                  }}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Overlapping Floating Bento Body Right Under Noor */}
+          <div className="relative z-10 -mt-6 space-y-5 px-4 pb-6 sm:px-7">
+            {/* Row A: Noor Spotlight Card + Lime Wellbeing Index Hero */}
+            <div className="grid gap-4 lg:grid-cols-12">
+              <section className="flex flex-col justify-between rounded-[26px] border border-white bg-white p-5 shadow-[0_14px_34px_rgba(30,27,75,0.08)] lg:col-span-7">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="rounded-full bg-violet-100 px-3 py-1 text-[11px] font-bold text-violet-900">
+                      {spotlightContent.badge}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-700">
+                      {spotlightContent.chip}
+                    </span>
+                  </div>
+
+                  <h2 className="mt-3 font-serif text-xl font-medium text-slate-900">
+                    {spotlightContent.title}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    {spotlightContent.subtitle}
+                  </p>
+                  {latestCall?.evidence_quotes.mood && noorGuideTopic === "brief" && (
+                    <p className="mt-2 border-l-2 border-violet-400 pl-2.5 text-xs italic text-slate-600">
+                      &ldquo;{latestCall.evidence_quotes.mood}&rdquo;
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-4 grid grid-cols-3 gap-2.5">
+                  <div className="rounded-2xl bg-[#F5F3FF] px-3 py-2.5">
+                    <p className="text-[10px] font-medium text-slate-500">Sleep</p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-slate-900">
+                      {latestCall?.sleep || "Not logged"}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F0FDF4] px-3 py-2.5">
+                    <p className="text-[10px] font-medium text-slate-500">Meals</p>
+                    <p className="mt-0.5 truncate text-xs font-bold text-slate-900">
+                      {latestCall?.meals || "Not logged"}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#FFFBEB] px-3 py-2.5">
+                    <p className="text-[10px] font-medium text-slate-500">Medicines</p>
+                    <p className="mt-0.5 truncate text-xs font-bold capitalize text-slate-900">
+                      {latestCall?.meds_taken ?? "unknown"}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              {/* Ref #1 Lime/Pistachio Wellbeing Hero Card */}
+              <section className="flex flex-col justify-between rounded-[26px] border border-[#C2DF96] bg-gradient-to-br from-[#D7ECB8] via-[#E5F3CF] to-[#F3FAE8] p-5 shadow-[0_14px_34px_rgba(30,27,75,0.06)] lg:col-span-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#365314]">
+                      ● Wellbeing Today
+                    </p>
+                    <div className="mt-1.5 flex items-baseline gap-1.5">
+                      <span className="font-mono text-4xl font-bold tracking-tight text-slate-950">
+                        {wellbeingScore !== null ? wellbeingScore : "—"}
+                      </span>
+                      <span className="text-sm font-semibold text-[#3F6212]">
+                        / 100
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#365314]">
+                      Confidence{" "}
                       {latestCall?.confidence !== null &&
                       latestCall?.confidence !== undefined
                         ? `${Math.round(latestCall.confidence * 100)}%`
                         : "—"}
-                    </button>
-                    <span className="rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs">
-                      Routine: {completedCount}/{activityRollup.items.length} Done
-                    </span>
+                    </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => toggleMoodDetails("hero")}
-                    aria-label="Toggle mood interpretation"
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-xs font-bold text-slate-800 shadow-2xs transition hover:scale-105"
-                  >
-                    {expandedMoodIds["hero"] ? "▲" : "↗"}
-                  </button>
+                  <svg viewBox="0 0 90 46" className="h-12 w-24 shrink-0">
+                    <path
+                      d="M4 36 C 22 32, 32 14, 48 20 C 64 26, 72 10, 86 8"
+                      fill="none"
+                      stroke="#3F6212"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                    />
+                    <circle cx="86" cy="8" r="4" fill="#0B0B0D" />
+                  </svg>
                 </div>
 
-                {(expandedMoodIds["hero"] ?? true) && (
-                  <div className="rounded-2xl bg-white/90 p-3 text-xs text-slate-700 shadow-2xs">
-                    <p className="font-semibold text-slate-900">
-                      Mood Interpretation:
+                <div className="mt-4 grid grid-cols-2 gap-2.5">
+                  <div className="rounded-2xl bg-white/90 px-3 py-2.5">
+                    <p className="text-[10px] font-medium text-slate-500">
+                      Daily Activities
                     </p>
-                    <p className="mt-0.5 leading-relaxed">
-                      {latestCall?.mood_reason || latestMoodMeta.fallbackReason}
+                    <p className="mt-0.5 text-sm font-bold text-slate-900">
+                      {activityRollup.items.length > 0
+                        ? `${dailyWorkPct}% (${completedCount}/${activityRollup.items.length})`
+                        : "Ready"}
                     </p>
-                    {latestCall?.evidence_quotes.mood && (
-                      <p className="mt-1 border-l-2 border-violet-400 pl-2 italic text-slate-600">
-                        &ldquo;{latestCall.evidence_quotes.mood}&rdquo;
-                      </p>
-                    )}
                   </div>
-                )}
-              </div>
-            </section>
-
-            {/* Right 6 Cols: 3 Color-Blocked Cards from Design 2 (Sand, Lemon, Tangerine) */}
-            <div className="grid gap-3 sm:grid-cols-3 lg:col-span-6">
-              {/* Warm Sand Card: Daily Work Trend */}
-              <div className="flex flex-col justify-between rounded-[24px] bg-[#E8E4DA] p-4">
-                <div>
-                  <p className="text-xs font-medium text-slate-600">Daily Work</p>
-                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
-                    {activityRollup.items.length > 0 ? `${dailyWorkPct}%` : "—"}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    {completedCount}/{activityRollup.items.length} completed
-                  </p>
+                  <div className="rounded-2xl bg-white/90 px-3 py-2.5">
+                    <p className="text-[10px] font-medium text-slate-500">
+                      Alerts &amp; Needs
+                    </p>
+                    <p className="mt-0.5 text-sm font-bold text-rose-700">
+                      {openAlerts.length} alert · {openNeedsCount} needs
+                    </p>
+                  </div>
                 </div>
-                <div className="mt-5 flex h-14 items-end gap-1.5" aria-hidden="true">
-                  {[38, 62, 48, 86, 54, Math.max(25, dailyWorkPct), 72].map(
-                    (h, idx) => (
-                      <span
-                        key={idx}
-                        className="flex-1 rounded-full bg-[#CFC9BA]"
-                        style={{ height: `${h}%` }}
-                      />
-                    ),
-                  )}
-                </div>
-              </div>
-
-              {/* Butter Lemon Card: Weekly Sleep Quality */}
-              <div className="flex flex-col justify-between rounded-[24px] bg-[#F5F994] p-4">
-                <div>
-                  <p className="text-xs font-medium text-slate-700">Weekly Sleep</p>
-                  <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">
-                    {weeklyTracker.loggedSleepDays > 0 ? `${sleepGoodPct}%` : "—"}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-700">
-                    {weeklyTracker.goodSleepDays}/{weeklyTracker.loggedSleepDays || 7} good nights
-                  </p>
-                </div>
-                <div className="mt-5 grid grid-cols-4 gap-1.5" aria-hidden="true">
-                  {Array.from({ length: 8 }).map((_, idx) => {
-                    const active =
-                      idx < Math.round((Math.max(12, sleepGoodPct) / 100) * 8);
-                    return (
-                      <span
-                        key={idx}
-                        className="h-5 w-5 rounded-full"
-                        style={{
-                          backgroundColor: active ? "#D2D85A" : "#E9EE79",
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Vibrant Tangerine Card: Red Flags & Needs Attention */}
-              <div className="flex flex-col justify-between rounded-[24px] bg-[#FA5520] p-4 text-white">
-                <div>
-                  <p className="text-xs font-medium text-orange-100">
-                    Alerts &amp; Needs
-                  </p>
-                  <p className="mt-2 text-3xl font-bold tracking-tight">
-                    {openAlerts.length + openNeedsCount}
-                  </p>
-                  <p className="mt-0.5 text-xs text-orange-100">
-                    {openAlerts.length} alerts · {openNeedsCount} needs
-                  </p>
-                </div>
-                <div className="mt-5 flex h-14 items-end gap-1.5" aria-hidden="true">
-                  {[24, 52, 76, 40, 88, 60, hasAnySafetySignal ? 92 : 30].map(
-                    (h, idx) => (
-                      <span
-                        key={idx}
-                        className="flex-1 rounded-full bg-white/30"
-                        style={{ height: `${h}%` }}
-                      />
-                    ),
-                  )}
-                </div>
-              </div>
+              </section>
             </div>
-          </div>
 
-          {/* Middle Analytics Row (Design 1 Cards: Today's Plan + Weekly Progress Area + Skill Analytics + Segmented Routine Bar) */}
-          <div className="mb-5 grid gap-4 lg:grid-cols-12">
-            {/* Today's Plan & Segmented Indigo Progress Bar (Design 1) */}
-            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-5">
+            {/* Middle Analytics Row: Lavender Today's Daily Work + Sky-Blue Progress + Warm Sand Pain Strip */}
+            <div className="grid gap-4 lg:grid-cols-12">
+              {/* Today's Plan & Segmented Indigo Progress Bar (Lavender Bento) */}
+              <section className="flex flex-col justify-between rounded-[24px] border border-[#D4C4FB] bg-gradient-to-br from-[#E7DFFF] to-[#F4F0FF] p-5 lg:col-span-5">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-serif text-lg font-medium text-slate-900">
@@ -1935,8 +2051,8 @@ export default function DashboardPage() {
               </div>
             </section>
 
-            {/* Weekly Progress Lime Chart + Wellness Dot Analytics (Design 1) */}
-            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-4">
+            {/* Weekly Progress Area + Wellness Dot Analytics (Sky-Blue Bento) */}
+            <section className="flex flex-col justify-between rounded-[24px] border border-[#BDD6FC] bg-gradient-to-br from-[#D5E6FF] to-[#EBF3FF] p-5 lg:col-span-4">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-serif text-lg font-medium text-slate-900">
@@ -1993,8 +2109,8 @@ export default function DashboardPage() {
               </div>
             </section>
 
-            {/* Weekly Pain Recovery + Whole Week Strip (Design 3 Insight Style) */}
-            <section className="flex flex-col justify-between rounded-[24px] border border-slate-200/80 bg-white p-5 lg:col-span-3">
+            {/* Weekly Pain Recovery + Whole Week Strip (Warm Sand Bento) */}
+            <section className="flex flex-col justify-between rounded-[24px] border border-[#E7DDD0] bg-[#F5EFE6] p-5 lg:col-span-3">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="font-serif text-lg font-medium text-slate-900">
@@ -2087,7 +2203,8 @@ export default function DashboardPage() {
                     14-Day Personal Baseline &amp; Trend Watch
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Comparing recent check-ins against {elderName}&apos;s rolling 14-day normal.
+                    {steadyBaselinesCount} steady · {watchBaselines.length} watch ·{" "}
+                    {buildingBaselinesCount} building baseline
                   </p>
                 </div>
                 <button
@@ -2098,6 +2215,19 @@ export default function DashboardPage() {
                 >
                   {recomputingTrends ? "Recomputing..." : "Recompute 14d Trends"}
                 </button>
+              </div>
+
+              {/* Nixtio-Style 3-Segment Baseline Status Bar */}
+              <div
+                className="mt-3 grid h-2 gap-1 rounded-full"
+                style={{
+                  gridTemplateColumns: `${Math.max(1, steadyBaselinesCount)}fr ${Math.max(0.4, watchBaselines.length)}fr ${Math.max(0.4, buildingBaselinesCount)}fr`,
+                }}
+                aria-hidden="true"
+              >
+                <span className="rounded-full bg-emerald-500" />
+                <span className="rounded-full bg-amber-400" />
+                <span className="rounded-full bg-indigo-500" />
               </div>
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -2691,6 +2821,50 @@ export default function DashboardPage() {
                 )}
               </section>
             </div>
+          </div>
+
+          {/* Sunshine-Yellow Direct Family Contact & Email Alert Strip */}
+          {data?.elder && (
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-[#F5DA83] bg-gradient-to-r from-[#FFE99D] to-[#FFF4CA] p-4 sm:p-5">
+              <div className="flex items-center gap-3">
+                <ElderAvatar
+                  name={data.elder.name}
+                  avatarUrl={data.elder.avatar_url}
+                  sizeClass="h-11 w-11 text-sm"
+                />
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    {data.elder.name} · Direct Family Contact &amp; Alert Channel
+                  </p>
+                  <p className="text-xs text-amber-950/80">
+                    {data.elder.phone ? `Phone ${data.elder.phone}` : "Add phone for 1-tap calling"} ·{" "}
+                    {primaryContactEmail ? `Email alerts -> ${primaryContactEmail}` : "Add Resend alert email"} ·{" "}
+                    {data.elder.consent_date ? "Consent ✓" : "Consent paused"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {data.elder.phone && (
+                  <a
+                    href={`https://wa.me/${data.elder.phone.replace(/\D/g, "")}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-900 shadow-2xs transition hover:bg-slate-50"
+                  >
+                    WhatsApp
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={openDirectCallModal}
+                  className="rounded-full bg-[#0B0B0D] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800"
+                >
+                  Call / Edit Contact
+                </button>
+              </div>
+            </section>
+          )}
           </div>
         </div>
       </div>
