@@ -734,6 +734,7 @@ export default function DashboardPage() {
     "brief" | "watch" | "needs" | "remind"
   >("brief");
   const [noorPokedCount, setNoorPokedCount] = useState(0);
+  const [selectedBaselineSignal, setSelectedBaselineSignal] = useState<string | null>(null);
 
   // Reminder creation form state
   const [remInstruction, setRemInstruction] = useState("");
@@ -1370,6 +1371,139 @@ export default function DashboardPage() {
   const buildingBaselinesCount = (data?.baselines ?? []).filter(
     (b) => b.status === "insufficient_data",
   ).length;
+
+  const activeBaseline =
+    (data?.baselines ?? []).find((b) => b.signal === selectedBaselineSignal) ??
+    watchBaselines[0] ??
+    (data?.baselines ?? [])[0] ??
+    null;
+
+  const formatBaselineVal = (
+    val: number | null,
+    unit: string,
+  ): string => {
+    if (val === null) return "—";
+    if (unit === "%") return `${Math.round(val)}%`;
+    return `${val.toFixed(1)}${unit}`;
+  };
+
+  const baselineChart = (() => {
+    const signal = activeBaseline?.signal ?? "mood";
+    const recentCalls = [...(data?.calls ?? [])]
+      .filter((c) => c.status !== "missed")
+      .slice(0, 14)
+      .reverse();
+
+    const extractScore = (call: DashboardCall): number | null => {
+      if (signal === "mood") return call.mood !== null ? call.mood : null;
+      if (signal === "meds_adherence") {
+        if (call.meds_taken === "yes") return 100;
+        if (call.meds_taken === "no") return 0;
+        return null;
+      }
+      if (signal === "sleep_quality" || signal === "meals_quality") {
+        const raw = (
+          signal === "sleep_quality" ? call.sleep : call.meals
+        )?.toLowerCase() ?? "";
+        if (!raw || raw === "unknown") return null;
+        if (
+          /\b(poor|bad|broken|restless|insomnia|nahi|nahin|skipped|nothing|none)\b/i.test(
+            raw,
+          )
+        ) {
+          return 0;
+        }
+        if (/\b(okay|light|average|little|less|kam|thodi|thoda|disturbed)\b/i.test(raw)) {
+          return 50;
+        }
+        return 100;
+      }
+      if (signal === "pain_reports") return call.pain_sites.length;
+      if (signal === "confusion_markers") return call.confusion_markers.length;
+      return null;
+    };
+
+    const rawValues = recentCalls
+      .map(extractScore)
+      .filter((v): v is number => v !== null);
+    const series =
+      rawValues.length >= 2
+        ? rawValues
+        : rawValues.length === 1
+          ? [rawValues[0], rawValues[0]]
+          : [activeBaseline?.recent_avg ?? 0, activeBaseline?.avg_14d ?? 0];
+
+    const isMood = signal === "mood";
+    const isCount = signal === "pain_reports" || signal === "confusion_markers";
+    const minVal = isMood ? 1 : 0;
+    const maxVal = isMood
+      ? 5
+      : isCount
+        ? Math.max(3, ...series, activeBaseline?.avg_14d ?? 1)
+        : 100;
+    const span = Math.max(1, maxVal - minVal);
+    const toY = (v: number) => 78 - ((v - minVal) / span) * 62;
+
+    const coords = series.map((v, i) => ({
+      x: series.length === 1 ? 160 : 8 + (i / (series.length - 1)) * 304,
+      y: toY(v),
+    }));
+    const linePath = coords
+      .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+      .join(" ");
+    const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} 88 L ${coords[0].x.toFixed(1)} 88 Z`;
+    const avgY =
+      activeBaseline?.avg_14d !== null && activeBaseline?.avg_14d !== undefined
+        ? toY(activeBaseline.avg_14d)
+        : null;
+    return {
+      linePath,
+      areaPath,
+      avgY,
+      lastPoint: coords[coords.length - 1],
+      pointsCount: rawValues.length,
+    };
+  })();
+
+  const BASELINE_META: Record<
+    string,
+    {
+      icon: string;
+      category: ReminderCategory;
+      prompt: string;
+    }
+  > = {
+    mood: {
+      icon: "😄",
+      category: "routine",
+      prompt: `Ask ${elderName} warmly about what made her smile today or if anything is bothering her.`,
+    },
+    meds_adherence: {
+      icon: "💊",
+      category: "medicine",
+      prompt: `Check gently if ${elderName} took all her scheduled medicines today.`,
+    },
+    sleep_quality: {
+      icon: "😴",
+      category: "routine",
+      prompt: `Ask ${elderName} softly how she slept last night and whether she felt rested.`,
+    },
+    meals_quality: {
+      icon: "🍽️",
+      category: "meal",
+      prompt: `Ask ${elderName} lovingly if she ate her meals properly and drank warm water.`,
+    },
+    pain_reports: {
+      icon: "🩺",
+      category: "appointment",
+      prompt: `Check softly if ${elderName} has any knee, back, or joint discomfort today.`,
+    },
+    confusion_markers: {
+      icon: "🧠",
+      category: "routine",
+      prompt: `Have a slow, reassuring chat with ${elderName} to check how her day and routine feel.`,
+    },
+  };
 
   const wellbeingScore = (() => {
     if (!latestCall) return null;
@@ -2215,9 +2349,9 @@ export default function DashboardPage() {
             </section>
           </div>
 
-          {/* 14-Day Personal Baseline & Trend Watch */}
+          {/* 14-Day Personal Baseline & Trend Watch — Option 2: Watchlist Selector + Sky-Blue Curve */}
           {(data?.baselines?.length ?? 0) > 0 && (
-            <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
+            <section className="rounded-[26px] border border-[#DCD8F2] bg-white p-5 shadow-[0_14px_34px_rgba(30,27,75,0.06)]">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-serif text-lg font-medium text-slate-900">
@@ -2225,7 +2359,7 @@ export default function DashboardPage() {
                   </h2>
                   <p className="text-xs text-slate-500">
                     {steadyBaselinesCount} steady · {watchBaselines.length} watch ·{" "}
-                    {buildingBaselinesCount} building baseline
+                    {buildingBaselinesCount} building baseline — click any signal to inspect
                   </p>
                 </div>
                 <button
@@ -2251,81 +2385,219 @@ export default function DashboardPage() {
                 <span className="rounded-full bg-indigo-500" />
               </div>
 
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {(data?.baselines ?? []).map((b) => {
-                  const statusMeta =
-                    b.status === "watch"
-                      ? {
-                          label: "Watch",
-                          pill: "bg-amber-100 text-amber-800",
-                          border: "border-amber-200/90 bg-amber-50/40",
-                        }
-                      : b.status === "improving"
-                        ? {
-                            label: "Improving",
-                            pill: "bg-emerald-100 text-emerald-800",
-                            border: "border-emerald-200/80 bg-emerald-50/30",
-                          }
-                        : b.status === "steady"
-                          ? {
-                              label: "Steady",
-                              pill: "bg-slate-100 text-slate-700",
-                              border: "border-slate-200/80 bg-slate-50/50",
-                            }
-                          : {
-                              label: "Building",
-                              pill: "bg-violet-50 text-violet-700",
-                              border: "border-slate-200/70 bg-slate-50/30",
-                            };
+              <div className="mt-4 grid gap-4 lg:grid-cols-12">
+                {/* Left 5 Cols: Interactive Watchlist Selector */}
+                <div className="space-y-2 lg:col-span-5">
+                  {(data?.baselines ?? []).map((b) => {
+                    const isSelected = activeBaseline?.signal === b.signal;
+                    const meta = BASELINE_META[b.signal] ?? {
+                      icon: "📊",
+                      category: "routine" as ReminderCategory,
+                      prompt: `Check in gently with ${elderName}.`,
+                    };
+                    const statusLabel =
+                      b.status === "watch"
+                        ? "Watch"
+                        : b.status === "improving"
+                          ? "Improving"
+                          : b.status === "steady"
+                            ? "Steady"
+                            : "Building";
 
-                  const formatVal = (val: number | null) => {
-                    if (val === null) return "—";
-                    if (b.unit === "%") return `${Math.round(val)}%`;
-                    return `${val.toFixed(1)}${b.unit}`;
-                  };
+                    return (
+                      <button
+                        key={b.signal}
+                        type="button"
+                        onClick={() => setSelectedBaselineSignal(b.signal)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition ${
+                          isSelected
+                            ? "border-[#0B0B0D] bg-[#0B0B0D] text-white shadow-xs"
+                            : b.status === "watch"
+                              ? "border-amber-200 bg-amber-50/70 text-slate-900 hover:bg-amber-50"
+                              : "border-slate-200/80 bg-slate-50/70 text-slate-900 hover:bg-slate-100/80"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold">
+                            {meta.icon} {b.label}
+                          </p>
+                          <p
+                            className={`text-[11px] ${
+                              isSelected
+                                ? "text-neutral-300"
+                                : b.status === "watch"
+                                  ? "text-amber-800"
+                                  : "text-slate-500"
+                            }`}
+                          >
+                            {b.sample_count} call{b.sample_count === 1 ? "" : "s"} · {statusLabel}
+                          </p>
+                        </div>
 
-                  return (
-                    <div
-                      key={b.signal}
-                      className={`rounded-2xl border p-3.5 ${statusMeta.border}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-semibold text-slate-900">
-                          {b.label}
-                        </p>
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${statusMeta.pill}`}
+                          className={`shrink-0 font-mono text-sm font-bold ${
+                            isSelected
+                              ? b.status === "watch"
+                                ? "text-[#FDE047]"
+                                : "text-white"
+                              : b.status === "watch"
+                                ? "text-amber-800"
+                                : "text-slate-900"
+                          }`}
                         >
-                          {statusMeta.label}
+                          {formatBaselineVal(b.recent_avg, b.unit)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Right 7 Cols: Sky-Blue 14-Day Curve Card */}
+                {activeBaseline && (
+                  <div className="flex flex-col justify-between rounded-[24px] border border-[#BDD6FC] bg-gradient-to-br from-[#D5E6FF] via-[#E5F0FF] to-[#F3F8FF] p-5 lg:col-span-7">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#1E40AF]">
+                          ● {activeBaseline.label} (14-Day View)
+                        </span>
+                        <span
+                          className={`rounded-full px-3 py-0.5 text-[11px] font-bold ${
+                            activeBaseline.status === "watch"
+                              ? "bg-amber-100 text-amber-900"
+                              : activeBaseline.status === "improving"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : activeBaseline.status === "steady"
+                                  ? "bg-white text-slate-700"
+                                  : "bg-violet-100 text-violet-800"
+                          }`}
+                        >
+                          {activeBaseline.status === "watch"
+                            ? "Watch"
+                            : activeBaseline.status === "improving"
+                              ? "Improving"
+                              : activeBaseline.status === "steady"
+                                ? "Steady"
+                                : `Building (${activeBaseline.sample_count}/3)`}
                         </span>
                       </div>
 
-                      <div className="mt-2.5 flex items-baseline gap-3">
-                        <div>
-                          <span className="font-mono text-lg font-semibold text-slate-950">
-                            {formatVal(b.recent_avg)}
-                          </span>
-                          <span className="ml-1 text-[10px] text-slate-500">
-                            recent
-                          </span>
-                        </div>
-                        <span className="text-xs text-slate-300">/</span>
-                        <div>
-                          <span className="font-mono text-sm font-medium text-slate-700">
-                            {formatVal(b.avg_14d)}
-                          </span>
-                          <span className="ml-1 text-[10px] text-slate-500">
-                            14d avg
-                          </span>
-                        </div>
+                      <div className="mt-2 flex flex-wrap items-baseline gap-2.5">
+                        <span className="font-mono text-4xl font-bold tracking-tight text-slate-950">
+                          {formatBaselineVal(activeBaseline.recent_avg, activeBaseline.unit)}
+                        </span>
+                        <span className="text-xs font-medium text-[#1E3A8A]">
+                          recent · 14d normal{" "}
+                          <strong className="font-mono">
+                            {formatBaselineVal(activeBaseline.avg_14d, activeBaseline.unit)}
+                          </strong>
+                          {activeBaseline.spread !== null && (
+                            <>
+                              {" "}
+                              (±
+                              <span className="font-mono">
+                                {activeBaseline.unit === "%"
+                                  ? Math.round(activeBaseline.spread)
+                                  : activeBaseline.spread.toFixed(1)}
+                              </span>
+                              )
+                            </>
+                          )}
+                        </span>
                       </div>
 
-                      <p className="mt-1.5 text-[11px] leading-snug text-slate-600">
-                        {b.note}
-                      </p>
+                      {/* Real 14-Day Trend SVG Chart + Dashed Personal Baseline */}
+                      <div className="mt-4 rounded-2xl bg-white/55 p-3">
+                        <svg
+                          viewBox="0 0 320 92"
+                          className="h-28 w-full overflow-visible"
+                          preserveAspectRatio="none"
+                        >
+                          <defs>
+                            <linearGradient id="skyTrendFill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#2563EB" stopOpacity="0.28" />
+                              <stop offset="100%" stopColor="#2563EB" stopOpacity="0.02" />
+                            </linearGradient>
+                          </defs>
+
+                          {baselineChart.avgY !== null && (
+                            <>
+                              <line
+                                x1="8"
+                                y1={baselineChart.avgY}
+                                x2="312"
+                                y2={baselineChart.avgY}
+                                stroke="#64748B"
+                                strokeDasharray="5 5"
+                                strokeWidth="1.5"
+                              />
+                              <text
+                                x="10"
+                                y={Math.max(12, baselineChart.avgY - 5)}
+                                fill="#475569"
+                                fontSize="9"
+                                fontWeight="600"
+                              >
+                                14d normal
+                              </text>
+                            </>
+                          )}
+
+                          <path d={baselineChart.areaPath} fill="url(#skyTrendFill)" />
+                          <path
+                            d={baselineChart.linePath}
+                            fill="none"
+                            stroke="#2563EB"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          {baselineChart.lastPoint && (
+                            <circle
+                              cx={baselineChart.lastPoint.x}
+                              cy={baselineChart.lastPoint.y}
+                              r="5"
+                              fill="#0B0B0D"
+                              stroke="#FFFFFF"
+                              strokeWidth="2"
+                            />
+                          )}
+                        </svg>
+                        <div className="mt-1 flex justify-between text-[10px] font-medium text-slate-500">
+                          <span>Older check-ins</span>
+                          <span>
+                            {baselineChart.pointsCount} logged call
+                            {baselineChart.pointsCount === 1 ? "" : "s"}
+                          </span>
+                          <span>Latest</span>
+                        </div>
+                      </div>
                     </div>
-                  );
-                })}
+
+                    {/* Noor Recommendation & 1-Tap Prompt Queue */}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white/90 px-4 py-3 text-xs shadow-2xs">
+                      <p className="min-w-0 flex-1 font-medium text-slate-800">
+                        <span className="font-bold text-indigo-700">Noor:</span>{" "}
+                        {activeBaseline.note}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const meta = BASELINE_META[activeBaseline.signal];
+                          if (meta) {
+                            setRemCategory(meta.category);
+                            setRemInstruction(meta.prompt);
+                          }
+                          document
+                            .getElementById("noor-script-studio")
+                            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }}
+                        className="shrink-0 rounded-full bg-[#0B0B0D] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-neutral-800"
+                      >
+                        Queue Prompt →
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -2727,7 +2999,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Right 5 Cols: Option A — Noor Live Script Studio */}
-            <div className="space-y-4 lg:col-span-5">
+            <div id="noor-script-studio" className="space-y-4 lg:col-span-5">
               <section className="rounded-[24px] border border-[#DCD8F2] bg-white p-5 shadow-[0_12px_30px_rgba(30,27,75,0.06)]">
                 <div className="flex items-center justify-between gap-2">
                   <div>
