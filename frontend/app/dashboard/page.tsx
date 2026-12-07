@@ -764,6 +764,8 @@ export default function DashboardPage() {
   const [alertEmailInput, setAlertEmailInput] = useState("");
   const [savingAlertEmail, setSavingAlertEmail] = useState(false);
   const [emailTestNotice, setEmailTestNotice] = useState<string | null>(null);
+  const [showElderPreview, setShowElderPreview] = useState(false);
+  const [previewDevice, setPreviewDevice] = useState<"mobile" | "desktop">("mobile");
   const [clientNowMs, setClientNowMs] = useState<number | null>(null);
 
   const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -1638,6 +1640,13 @@ export default function DashboardPage() {
                 );
               })}
               <Link
+                href={`/?elder=${encodeURIComponent(elderName)}`}
+                className="flex w-full items-center justify-between pt-1 text-left text-violet-300 transition hover:text-white"
+              >
+                <span>Elder Screen</span>
+                <span className="text-[11px]">↗</span>
+              </Link>
+              <Link
                 href="/benchmark"
                 className="block w-full pt-1 text-left text-neutral-400 transition hover:text-neutral-100"
               >
@@ -1760,6 +1769,14 @@ export default function DashboardPage() {
               </div>
 
               <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowElderPreview(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/25"
+                >
+                  Preview Elder UI
+                </button>
+
                 <button
                   type="button"
                   onClick={openDirectCallModal}
@@ -3269,6 +3286,78 @@ export default function DashboardPage() {
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Live Elder Screen Preview Modal */}
+      {showElderPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="flex w-full max-w-5xl flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-[#FAF9F5] px-5 py-3.5">
+              <div>
+                <h2 className="font-serif text-lg font-medium text-slate-900">
+                  {data?.elder?.name ?? elderName}&apos;s Elder Screen Preview
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Live view of how Noor appears on {data?.elder?.name ?? elderName}&apos;s screen
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-full border border-slate-200 bg-white p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice("mobile")}
+                    className={`rounded-full px-3 py-1 transition ${
+                      previewDevice === "mobile"
+                        ? "bg-[#0B0B0D] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Phone View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDevice("desktop")}
+                    className={`rounded-full px-3 py-1 transition ${
+                      previewDevice === "desktop"
+                        ? "bg-[#0B0B0D] text-white"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Desktop View
+                  </button>
+                </div>
+
+                <Link
+                  href={`/?elder=${encodeURIComponent(elderName)}`}
+                  className="rounded-full bg-[#5B4EF5] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#4338CA]"
+                >
+                  Open Full Screen ↗
+                </Link>
+
+                <button
+                  type="button"
+                  onClick={() => setShowElderPreview(false)}
+                  className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-center bg-[#EAECF2] p-4 sm:p-6">
+              <iframe
+                title="Elder Screen Live Preview"
+                src={`/?elder=${encodeURIComponent(elderName)}`}
+                className={`rounded-[28px] border-4 border-[#0B0B0D] bg-white shadow-xl transition-all ${
+                  previewDevice === "mobile"
+                    ? "h-[68vh] w-full max-w-[400px]"
+                    : "h-[72vh] w-full"
+                }`}
+              />
+            </div>
           </div>
         </div>
       )}
