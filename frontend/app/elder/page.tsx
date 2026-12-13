@@ -9,6 +9,7 @@ import {
 } from "../../components/IncomingCallScreen";
 import {
   CompanionState,
+  inferLiveMoodFromMessage,
   SaathiCompanion,
 } from "../../components/SaathiCompanion";
 import { SaathiBrandMark } from "../../components/SaathiBrandMark";
@@ -90,6 +91,22 @@ function pickRecorderMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
   const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
   return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+function getNowMs(): number {
+  return Date.now();
+}
+
+function startAudioPlayback(
+  audio: HTMLAudioElement,
+  src: string,
+  onAdvance: () => void,
+): Promise<void> {
+  audio.muted = false;
+  audio.onended = onAdvance;
+  audio.onerror = onAdvance;
+  audio.src = src;
+  return audio.play();
 }
 
 function isRetryableNetworkError(err: unknown): boolean {
@@ -213,6 +230,7 @@ export default function Home() {
   const [completing, setCompleting] = useState(false);
   const [liveSafetyAlert, setLiveSafetyAlert] = useState<LiveSafetyAlert | null>(null);
   const [callResult, setCallResult] = useState<CompleteCallResult | null>(null);
+  const [savedMessageCount, setSavedMessageCount] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [grantingConsent, setGrantingConsent] = useState(false);
   const [clientHour, setClientHour] = useState<number | null>(null);
@@ -369,7 +387,7 @@ export default function Home() {
     autoSaveInFlightRef.current = true;
     savedMessageCountRef.current = currentMsgs.length;
     const durationSeconds = callStartedAtRef.current
-      ? Math.max(1, Math.round((Date.now() - callStartedAtRef.current) / 1000))
+      ? Math.max(1, Math.round((getNowMs() - callStartedAtRef.current) / 1000))
       : null;
 
     void fetch(`${API_URL}/calls/complete`, {
@@ -643,7 +661,6 @@ export default function Home() {
       audio.preload = "auto";
       audioRef.current = audio;
     }
-    audio.muted = false;
     audioUrlRef.current = nextClip.objectUrl;
     audioPlayingRef.current = true;
     setSpeaking(true);
@@ -661,10 +678,7 @@ export default function Home() {
       playNextQueuedClip(gen);
     };
 
-    audio.onended = advance;
-    audio.onerror = advance;
-    audio.src = nextClip.objectUrl;
-    void audio.play().catch((err) => {
+    void startAudioPlayback(audio, nextClip.objectUrl, advance).catch((err) => {
       if (gen !== playbackGenRef.current) return;
       setError(
         err instanceof Error
@@ -770,7 +784,7 @@ export default function Home() {
     setError(null);
 
     if (callStartedAtRef.current === null) {
-      callStartedAtRef.current = Date.now();
+      callStartedAtRef.current = getNowMs();
     }
 
     const now = new Date();
@@ -1083,7 +1097,7 @@ export default function Home() {
     setCompleting(true);
     setError(null);
     const durationSeconds = callStartedAtRef.current
-      ? Math.max(1, Math.round((Date.now() - callStartedAtRef.current) / 1000))
+      ? Math.max(1, Math.round((getNowMs() - callStartedAtRef.current) / 1000))
       : null;
 
     try {
@@ -1106,6 +1120,7 @@ export default function Home() {
         throw new Error(data.detail || `Failed to save call (${response.status})`);
       }
       savedMessageCountRef.current = targetMessages.length;
+      setSavedMessageCount(targetMessages.length);
       setCallResult(data);
       window.requestAnimationFrame(() => {
         callResultRef.current?.scrollIntoView({
@@ -1130,8 +1145,9 @@ export default function Home() {
     ) {
       void saveCallData(messages, { stopPlayback: true, targetElderName: elderName });
     }
-    callStartedAtRef.current = Date.now();
+    callStartedAtRef.current = getNowMs();
     savedMessageCountRef.current = 0;
+    setSavedMessageCount(0);
     setMessages([]);
     setCallResult(null);
     setLiveSafetyAlert(null);
@@ -1251,6 +1267,17 @@ export default function Home() {
     void sendToSaathi(updated);
   }
 
+  function handleQuickReply(phrase: string) {
+    if (busy || recording || consentMissing) return;
+    primeAudioElement();
+    const updated: ChatMessage[] = [
+      ...messages,
+      { role: "user", content: phrase },
+    ];
+    setMessages(updated);
+    void sendToSaathi(updated);
+  }
+
   const busy = loading || transcribing || completing;
   const companionState: CompanionState = recording
     ? "listening"
@@ -1259,6 +1286,44 @@ export default function Home() {
       : speaking
         ? "speaking"
         : "idle";
+  const lastElderMessage =
+    [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const liveReaction = inferLiveMoodFromMessage(lastElderMessage, 4);
+  const emotionPill =
+    companionState === "listening"
+      ? {
+          label: "Listening...",
+          toneClass: "border-orange-300 bg-orange-50 text-orange-800",
+        }
+      : companionState === "thinking"
+        ? {
+            label: "Thinking...",
+            toneClass: "border-violet-300 bg-violet-50 text-[#473DE0]",
+          }
+        : companionState === "speaking"
+          ? {
+              label: "Speaking",
+              toneClass: "border-indigo-300 bg-indigo-50 text-[#473DE0]",
+            }
+          : liveReaction.emotion === "pain" || liveReaction.emotion === "lonely"
+            ? {
+                label: "Here for you 💗",
+                toneClass: "border-pink-200 bg-white text-pink-700",
+              }
+            : liveReaction.emotion === "tired"
+              ? {
+                  label: "Take rest 💛",
+                  toneClass: "border-amber-300 bg-amber-50 text-amber-900",
+                }
+              : liveReaction.emotion === "joyful"
+                ? {
+                    label: "Cheerful ✨",
+                    toneClass: "border-amber-400 bg-[#FEF08A] text-amber-950",
+                  }
+                : {
+                    label: "Smiling ✨",
+                    toneClass: "border-amber-300 bg-[#FEF08A] text-amber-950",
+                  };
   const activeProfile = elderProfiles.find(
     (p) => p.name.toLowerCase() === elderName.toLowerCase(),
   );
@@ -1407,392 +1472,380 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-screen bg-[#EAECF2] px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
-      <main className="mx-auto flex max-w-6xl flex-col rounded-[32px] bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#D8D0FF] p-4 shadow-[0_28px_70px_rgba(30,27,75,0.22)] sm:p-6">
-        {/* Top Sanctuary Navigation */}
-        <header className="mb-5 flex flex-wrap items-center justify-between gap-4 text-white">
-          <div className="min-w-0 max-w-full">
-            <SaathiBrandMark
-              surface="violet"
-              asHeading
-              titleSuffix="Voice Companion"
-              subtitle="AI Companion · प्यार से बात · Always here to listen"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="tel:112"
-              className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3.5 py-1.5 text-xs font-bold text-rose-900 shadow-2xs transition hover:bg-rose-200"
-            >
-              Emergency · 112
-            </a>
-          </div>
-        </header>
-
-        {error && (
-          <div className="mb-4 rounded-2xl border border-rose-300/60 bg-rose-950/70 px-4 py-3 text-xs text-rose-100">
-            {error}
-          </div>
-        )}
-
-        {activeIncomingCall && messages.length === 0 && (
-          <IncomingCallScreen
-            call={activeIncomingCall}
-            elderName={elderName}
-            onAnswer={handleAnswerIncomingCall}
-            onDecline={handleDismissIncomingCall}
-          />
-        )}
-
-        {/* Two-Column Split Sanctuary: Vivid Noor Stage Left + Overlapping Floating Dialogue Sheet Right */}
-        <div className="grid gap-5 lg:grid-cols-12 lg:items-stretch">
-          {/* Character Stage (Static on mobile so it never covers dialogue buttons; sticky on desktop) */}
-          <aside className="flex flex-col items-center justify-between rounded-[28px] border border-white/25 bg-white/15 p-4 text-white backdrop-blur-md lg:sticky lg:top-6 lg:col-span-5 lg:self-start lg:p-5">
-            <div className="flex w-full items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <PortraitCircle
-                  name={elderName}
-                  avatarUrl={activeProfile?.avatar_url}
-                  sizeClass="h-10 w-10 text-xs"
-                />
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    With {elderName}
-                  </p>
-                  <p className="text-[11px] text-indigo-100">{liveStatusText}</p>
-                </div>
-              </div>
-
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-xs">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                Connected
-              </span>
-            </div>
-
-            {/* Large Interactive Noor Companion (warm presence only, no mood scoring) */}
-            <div className="my-1.5 flex flex-col items-center py-1 lg:my-2 lg:py-2">
-              <SaathiCompanion
-                mood={4}
-                emotion="content"
-                emotionNote=""
-                state={companionState}
-                elderName={elderName}
-                sizeClass="h-36 w-36 sm:h-48 sm:w-48 lg:h-60 lg:w-60"
-                showBadge={false}
+    <div className="min-h-[100dvh] bg-[#EAE6DC] text-[#0B0B0D] sm:px-5 sm:py-5">
+      <main className="mx-auto flex h-[100dvh] w-full max-w-4xl flex-col overflow-hidden bg-[#FAF6EE] sm:h-[calc(100dvh-2.5rem)] sm:rounded-[30px] sm:border sm:border-[#E2DACB] sm:shadow-[0_22px_54px_rgba(30,27,75,0.12)]">
+        {/* Design 2A: Warm Cream Masthead with English-Only "Saathi" Lockup */}
+        <header className="shrink-0 border-b border-[#E4DCCD] bg-[#FAF6EE] px-4 pb-3 pt-3 sm:px-6 sm:pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <SaathiBrandMark
+                surface="light"
+                size="md"
+                asHeading
+                englishOnly
+                subtitle={`With ${elderName || "You"} · ${activeProfile?.preferred_language ?? "Hinglish"} · ${liveStatusText}`}
               />
             </div>
 
-            {/* Time-of-Day & Routine Tiles */}
-            <div className="grid w-full grid-cols-2 gap-2.5">
-              <div className="rounded-2xl border border-white/20 bg-white/15 px-3 py-2.5 text-left backdrop-blur-xs">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-100">
-                  {timeFocusMeta.title}
-                </p>
-                <p className="mt-0.5 text-xs font-semibold text-white">
-                  {timeFocusMeta.subtitle}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-white/20 bg-white/15 px-3 py-2.5 text-left backdrop-blur-xs">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-100">
-                  Daily Medicines
-                </p>
-                <p className="mt-0.5 truncate text-xs font-semibold text-white">
-                  {activeProfile?.medicines?.length
-                    ? activeProfile.medicines.join(", ")
-                    : "Gentle med check"}
-                </p>
-              </div>
+            <div className="flex items-center gap-2">
+              <a
+                href="tel:112"
+                className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-100 px-3 py-1.5 text-xs font-bold text-rose-900 transition hover:bg-rose-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+              >
+                112 SOS
+              </a>
+              <button
+                type="button"
+                onClick={() => setShowFamilyPinModal(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-[#D5CFF8] bg-[#EEECFC] px-3 py-1.5 text-xs font-bold text-[#473DE0] transition hover:bg-[#E1DCFA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+              >
+                <span>🔒</span>
+                <span>PIN</span>
+              </button>
             </div>
-          </aside>
+          </div>
 
-          {/* Right Column: Floating Crisp White Dialogue Sheet */}
-          <div className="flex h-[560px] flex-col overflow-hidden rounded-[28px] border border-white/90 bg-white shadow-[0_24px_60px_rgba(15,23,42,0.16)] lg:col-span-7 lg:h-[620px]">
-            {/* Chat Header Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 bg-[#FAF9F5] px-5 py-3.5">
-              <div className="flex items-center gap-2.5">
-                {pairedLocked ? (
-                  <div className="flex items-center gap-2">
-                    <span className="font-serif text-lg font-medium text-slate-900">
-                      {elderName}
-                    </span>
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                      ● Paired
-                    </span>
-                  </div>
-                ) : (
-                  <select
-                    aria-label="Elder profile"
-                    value={elderName}
-                    onChange={(e) => {
-                      const nextElder = e.target.value;
-                      if (
-                        messages.some((m) => m.role === "user") &&
-                        savedMessageCountRef.current < messages.length &&
-                        !autoSaveInFlightRef.current
-                      ) {
-                        void saveCallData(messages, {
-                          stopPlayback: true,
-                          targetElderName: elderName,
-                        });
-                      }
-                      callStartedAtRef.current = null;
-                      savedMessageCountRef.current = 0;
-                      setMessages([]);
-                      setCallResult(null);
-                      setLiveSafetyAlert(null);
-                      setElderName(nextElder);
-                    }}
-                    disabled={busy || recording}
-                    className="bg-transparent font-serif text-lg font-medium text-slate-900 focus:outline-none disabled:opacity-60"
-                  >
-                    {elderProfiles.map((p) => (
-                      <option key={p.name} value={p.name}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <span
-                  className={`inline-block h-2 w-2 rounded-full ${
-                    recording
-                      ? "animate-ping bg-[#FA5520]"
-                      : speaking || loading
-                        ? "animate-pulse bg-emerald-500"
-                        : messages.length > 0
-                          ? "bg-emerald-500"
-                          : "bg-stone-300"
-                  }`}
-                />
-              </div>
+          {/* Compact Voice, Auto-Mic & Call Control Strip */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-[#E6DFD1] bg-white px-2.5 py-1.5 sm:px-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceEnabled;
+                  setVoiceEnabled(next);
+                  if (!next) stopAudio();
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0] ${
+                  voiceEnabled
+                    ? "bg-[#473DE0] text-white"
+                    : "border border-[#E5DECB] bg-[#FAF8F4] text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  {voiceEnabled ? (
+                    <>
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" strokeLinejoin="round" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" strokeLinecap="round" />
+                    </>
+                  ) : (
+                    <>
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" strokeLinejoin="round" />
+                      <line x1="23" y1="9" x2="17" y2="15" strokeLinecap="round" />
+                      <line x1="17" y1="9" x2="23" y2="15" strokeLinecap="round" />
+                    </>
+                  )}
+                </svg>
+                <span>{voiceEnabled ? "Voice On" : "Muted"}</span>
+              </button>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !voiceEnabled;
-                    setVoiceEnabled(next);
-                    if (!next) stopAudio();
+              <button
+                type="button"
+                onClick={() => setAutoMicEnabled((prev) => !prev)}
+                title="Automatically open mic after Noor finishes speaking"
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0] ${
+                  autoMicEnabled
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "border-[#E5DECB] bg-[#FAF8F4] text-stone-600 hover:bg-stone-100"
+                }`}
+              >
+                <span>🎙️</span>
+                <span>{autoMicEnabled ? "Auto-Mic On" : "Manual Mic"}</span>
+              </button>
+
+              {!pairedLocked && elderProfiles.length > 1 && (
+                <select
+                  aria-label="Elder profile"
+                  value={elderName}
+                  onChange={(e) => {
+                    const nextElder = e.target.value;
+                    if (
+                      messages.some((m) => m.role === "user") &&
+                      savedMessageCountRef.current < messages.length &&
+                      !autoSaveInFlightRef.current
+                    ) {
+                      void saveCallData(messages, {
+                        stopPlayback: true,
+                        targetElderName: elderName,
+                      });
+                    }
+                    callStartedAtRef.current = null;
+                    savedMessageCountRef.current = 0;
+                    setSavedMessageCount(0);
+                    setMessages([]);
+                    setCallResult(null);
+                    setLiveSafetyAlert(null);
+                    setElderName(nextElder);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-stone-50"
+                  disabled={busy || recording}
+                  className="rounded-full border border-[#E5DECB] bg-[#FAF8F4] px-2.5 py-1 text-xs font-semibold text-zinc-800 focus-visible:outline-2 focus-visible:outline-[#473DE0]"
                 >
-                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                    {voiceEnabled ? (
-                      <>
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" strokeLinejoin="round" />
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" strokeLinecap="round" />
-                      </>
-                    ) : (
-                      <>
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" strokeLinejoin="round" />
-                        <line x1="23" y1="9" x2="17" y2="15" strokeLinecap="round" />
-                        <line x1="17" y1="9" x2="23" y2="15" strokeLinecap="round" />
-                      </>
-                    )}
-                  </svg>
-                  {voiceEnabled ? "Voice On" : "Muted"}
-                </button>
+                  {elderProfiles.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
 
-                <button
-                  type="button"
-                  onClick={() => setAutoMicEnabled((prev) => !prev)}
-                  title="Automatically open mic after Noor finishes speaking"
-                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                    autoMicEnabled
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                      : "border-stone-200 bg-white text-slate-600 hover:bg-stone-50"
-                  }`}
-                >
-                  <span>🎙️</span>
-                  <span>{autoMicEnabled ? "Auto-Mic On" : "Manual Mic"}</span>
-                </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleStartCall}
+                disabled={busy || recording || consentMissing}
+                className="rounded-full border border-[#E5DECB] bg-[#FAF8F4] px-3 py-1 text-xs font-semibold text-zinc-800 transition hover:bg-stone-100 disabled:opacity-50"
+              >
+                {messages.length === 0 ? "Start Check-in" : "↺ Restart"}
+              </button>
 
+              {messages.length > 0 &&
+                (callResult && savedMessageCount >= messages.length ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                    Saved ✓
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCompleteCall}
+                    disabled={busy || recording}
+                    className="rounded-full bg-[#0B0B0D] px-3.5 py-1 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {completing ? "Saving..." : "End & Save"}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </header>
+
+        {activeIncomingCall && messages.length === 0 && (
+          <div className="shrink-0 px-4 pt-3 sm:px-6">
+            <IncomingCallScreen
+              call={activeIncomingCall}
+              elderName={elderName}
+              onAnswer={handleAnswerIncomingCall}
+              onDecline={handleDismissIncomingCall}
+            />
+          </div>
+        )}
+
+        {/* Live Safety Help Banner */}
+        {liveSafetyAlert?.triggered && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-950 sm:px-6"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-rose-900">Need immediate help?</p>
+              <p className="text-[11px] text-rose-700">
+                Please rest comfortably — tap Call 112 if you need emergency assistance.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href="tel:112"
+                className="rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+              >
+                Call 112
+              </a>
+              <button
+                type="button"
+                onClick={() => setLiveSafetyAlert(null)}
+                className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 hover:bg-rose-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Full-Height Scrollable Elder Dialogue Canvas */}
+        <section
+          ref={chatScrollContainerRef}
+          className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 pb-8 pt-4 sm:px-7 sm:py-6"
+        >
+          {messages.length === 0 ? (
+            <div className="mx-auto flex h-full max-w-md flex-col items-center justify-center text-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D5CFF8] bg-[#EEECFC] px-3 py-1 text-xs font-semibold text-[#473DE0]">
+                {timeFocusMeta.title} · {timeFocusMeta.subtitle}
+              </span>
+              <h2 className="mt-3 font-serif text-2xl font-medium text-zinc-900 sm:text-3xl">
+                Namaste {elderName}
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-stone-600">
+                Tap below anytime to talk with Noor in Hindi, Hinglish, or English. Noor is right here at the bottom left.
+              </p>
+
+              {activeProfile?.medicines && activeProfile.medicines.length > 0 && (
+                <div className="mt-3 flex flex-wrap justify-center gap-1.5">
+                  {activeProfile.medicines.map((med) => (
+                    <span
+                      key={med}
+                      className="rounded-full border border-[#E5DECB] bg-white px-3 py-1 text-xs font-medium text-stone-700"
+                    >
+                      {med}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {consentMissing ? (
+                <div className="mt-4 w-full rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-950">
+                  <p className="font-semibold">Check-in consent needed</p>
+                  <p className="mt-0.5 text-[11px] text-amber-800">
+                    Please confirm {elderName} agrees to voice check-ins and family care summaries before starting.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={grantingConsent}
+                    onClick={() => void handleGrantConsent()}
+                    className="mt-2.5 w-full rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                  >
+                    {grantingConsent
+                      ? "Saving consent..."
+                      : "Confirm Consent & Enable Calls"}
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
                   onClick={handleStartCall}
-                  disabled={busy || recording || consentMissing}
-                  className="rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-stone-50 disabled:opacity-50"
+                  disabled={busy || recording}
+                  className="mt-5 rounded-full bg-[#473DE0] px-6 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#3A30C9] disabled:opacity-50"
                 >
-                  {messages.length === 0 ? "Start Check-in" : "Restart"}
+                  Start Today&apos;s Check-in →
                 </button>
-
-                {messages.length > 0 &&
-                  (callResult && savedMessageCountRef.current >= messages.length ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                      Call Saved ✓
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleCompleteCall}
-                      disabled={busy || recording}
-                      className="rounded-full bg-[#0B0B0D] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
-                    >
-                      {completing ? "Saving notes..." : "End & Save Call"}
-                    </button>
-                  ))}
-              </div>
+              )}
             </div>
-
-            {/* Live Safety Help Banner (warm elder phrasing, no internal trigger details) */}
-            {liveSafetyAlert?.triggered && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-3 text-xs text-rose-950"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-rose-900">
-                    Need immediate help?
-                  </p>
-                  <p className="text-[11px] text-rose-700">
-                    Please rest comfortably — tap Call 112 if you need emergency assistance.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href="tel:112"
-                    className="rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+          ) : (
+            messages.map((msg, idx) => {
+              const isElder = msg.role === "user";
+              const warmBubble =
+                !isElder &&
+                idx === messages.length - 1 &&
+                (liveReaction.emotion === "pain" || liveReaction.emotion === "lonely");
+              return (
+                <div
+                  key={idx}
+                  className={`flex items-end gap-2 ${
+                    isElder ? "justify-end" : "justify-start"
+                  }`}
+                >
+                  <div
+                    className={`max-w-[84%] px-4 py-3 text-[15px] leading-relaxed sm:max-w-[70%] sm:text-base ${
+                      isElder
+                        ? "rounded-[20px] rounded-br-md bg-[#0B0B0D] text-white shadow-xs"
+                        : warmBubble
+                          ? "rounded-[20px] rounded-bl-md border border-pink-200 bg-[#FFF5F7] text-zinc-900 shadow-xs"
+                          : "rounded-[20px] rounded-bl-md border border-[#DCD8F2] bg-white text-zinc-900 shadow-xs"
+                    }`}
                   >
-                    Call 112
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setLiveSafetyAlert(null)}
-                    className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 hover:bg-rose-100"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Independent Scrollable Dialogue Stream */}
-            <section
-              ref={chatScrollContainerRef}
-              className="flex-1 space-y-4 overflow-y-auto px-5 py-6 sm:px-6"
-            >
-              {messages.length === 0 ? (
-                <div className="mx-auto flex h-full max-w-sm flex-col items-center justify-center text-center">
-                  <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-[11px] font-semibold text-violet-800">
-                    Saathi · प्यार से बात
-                  </span>
-                  <h2 className="font-serif text-2xl font-medium text-slate-900">
-                    Namaste {elderName}
-                  </h2>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                    Tap below anytime you feel like talking with Noor in Hindi, Hinglish, or English.
-                  </p>
-
-                  {consentMissing ? (
-                    <div className="mt-4 w-full rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-950">
-                      <p className="font-semibold">Check-in consent needed</p>
-                      <p className="mt-0.5 text-[11px] text-amber-800">
-                        Please confirm {elderName} agrees to voice check-ins and
-                        family care summaries before starting.
-                      </p>
-                      <button
-                        type="button"
-                        disabled={grantingConsent}
-                        onClick={() => void handleGrantConsent()}
-                        className="mt-2.5 w-full rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
-                      >
-                        {grantingConsent
-                          ? "Saving consent..."
-                          : "Confirm Consent & Enable Calls"}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleStartCall}
-                      disabled={busy || recording}
-                      className="mt-5 rounded-full bg-[#0B0B0D] px-6 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-neutral-800 disabled:opacity-50"
-                    >
-                      Start Today&apos;s Check-in
-                    </button>
-                  )}
-                </div>
-              ) : (
-                messages.map((msg, idx) => {
-                  const isElder = msg.role === "user";
-                  return (
                     <div
-                      key={idx}
-                      className={`flex items-end gap-2.5 ${
-                        isElder ? "justify-end" : "justify-start"
+                      className={`mb-1 text-[10.5px] font-bold ${
+                        isElder
+                          ? "text-stone-400"
+                          : warmBubble
+                            ? "text-pink-700"
+                            : "text-[#473DE0]"
                       }`}
                     >
-                      {!isElder && (
-                        <div className="mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#5B4EF5] font-serif text-xs text-white">
-                          N
-                        </div>
-                      )}
-
-                      <div
-                        className={`max-w-[82%] px-4 py-3 text-[15px] leading-relaxed ${
-                          isElder
-                            ? "rounded-[22px] rounded-br-md bg-[#0B0B0D] text-white shadow-xs"
-                            : "rounded-[22px] rounded-bl-md bg-[#F3EFFF] text-slate-900"
-                        }`}
-                      >
-                        <div
-                          className={`mb-1 text-[10px] font-semibold uppercase tracking-wider ${
-                            isElder ? "text-stone-400" : "text-indigo-700"
-                          }`}
-                        >
-                          {isElder ? elderName : "Noor · Saathi"}
-                        </div>
-                        {msg.content}
-                      </div>
-
-                      {isElder && (
-                        <div className="mb-1">
-                          <PortraitCircle
-                            name={elderName}
-                            avatarUrl={activeProfile?.avatar_url}
-                            sizeClass="h-7 w-7 text-[10px]"
-                          />
-                        </div>
-                      )}
+                      {isElder ? elderName : warmBubble ? "Noor · With Warmth" : "Noor · Saathi"}
                     </div>
-                  );
-                })
-              )}
+                    {msg.content}
+                  </div>
 
-              {(transcribing || loading || speaking) && (
-                <div className="flex items-center gap-2.5 pl-1 text-xs font-medium text-slate-500">
-                  <span className="flex gap-1">
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500 [animation-delay:-0.2s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500 [animation-delay:-0.1s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-amber-500" />
-                  </span>
-                  <span>{liveStatusText}</span>
+                  {isElder && (
+                    <div className="mb-1">
+                      <PortraitCircle
+                        name={elderName}
+                        avatarUrl={activeProfile?.avatar_url}
+                        sizeClass="h-7 w-7 text-[10px]"
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
+              );
+            })
+          )}
+
+          {(transcribing || loading || speaking) && (
+            <div className="flex items-center gap-2 pl-1 text-xs font-medium text-stone-500">
+              <span className="flex gap-1">
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#473DE0] [animation-delay:-0.2s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#473DE0] [animation-delay:-0.1s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#473DE0]" />
+              </span>
+              <span>{liveStatusText}</span>
+            </div>
+          )}
+
+          {callResult && (
+            <section
+              ref={callResultRef}
+              className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs"
+            >
+              <div>
+                <h3 className="font-serif text-base font-medium text-zinc-900">
+                  Shukriya {elderName} · आज की बात पूरी हुई
+                </h3>
+                <p className="mt-0.5 text-xs text-stone-600">
+                  Thank you for chatting with Noor today. Have a peaceful rest of the day!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleStartCall}
+                className="rounded-full bg-[#473DE0] px-4 py-1.5 text-xs font-bold text-white transition hover:bg-[#3A30C9]"
+              >
+                Talk Again →
+              </button>
             </section>
+          )}
+        </section>
 
-            {/* Bottom Tactile Voice & Text Composer */}
-            <div className="border-t border-stone-100 bg-[#FAF9F5] p-4 sm:px-5">
-              {error && (
-                <div
-                  role="alert"
-                  className="mb-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
-                >
-                  {error}
-                </div>
-              )}
-              <div className="flex flex-col gap-2.5">
+        {/* Bottom Dock: Open Interactive Noor (Bottom-Left) + Elder Speak & Type Controls */}
+        <footer className="shrink-0 border-t border-[#E0DCF7] bg-gradient-to-b from-[#FAF8FF] to-[#EEECFC] px-3 pb-3.5 pt-2.5 sm:px-6 sm:pb-4">
+          {error && (
+            <div
+              role="alert"
+              className="mb-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-end gap-2.5 sm:gap-4">
+            {/* Open Bottom-Left Interactive Emotion-Reactive Noor */}
+            <div className="-mt-7 flex w-[96px] shrink-0 flex-col items-center sm:-mt-10 sm:w-[116px]">
+              <SaathiCompanion
+                mood={liveReaction.mood}
+                emotion={liveReaction.emotion}
+                emotionNote=""
+                state={companionState}
+                elderName={elderName}
+                sizeClass="h-24 w-24 sm:h-28 sm:w-28"
+                showBadge={false}
+              />
+              <span
+                className={`-mt-2 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[10px] font-bold shadow-2xs ${emotionPill.toneClass}`}
+              >
+                {emotionPill.label}
+              </span>
+            </div>
+
+            {/* Right Interactive Speak, Input & Quick-Reply Controls */}
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <button
                   type="button"
                   onClick={handleToggleRecording}
                   disabled={busy || consentMissing}
-                  className={`flex w-full items-center justify-center gap-2.5 rounded-full px-5 py-3.5 text-sm font-semibold text-white shadow-sm transition disabled:opacity-50 ${
+                  className={`flex h-12 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold text-white shadow-sm transition disabled:opacity-50 sm:shrink-0 ${
                     recording
                       ? "bg-[#FA5520] hover:bg-[#E04615]"
-                      : "bg-[#0B0B0D] hover:bg-neutral-800"
+                      : "bg-[#473DE0] hover:bg-[#3A30C9]"
                   }`}
                 >
-                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                     {recording ? (
                       <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
                     ) : (
@@ -1803,100 +1856,53 @@ export default function Home() {
                       </>
                     )}
                   </svg>
-                  {recording
-                    ? `Tap to Finish Speaking (${elderName})`
-                    : `Speak as ${elderName}`}
+                  <span>
+                    {recording
+                      ? "Tap to Finish"
+                      : `Speak as ${elderName}`}
+                  </span>
                 </button>
 
-                <form onSubmit={handleSubmit} className="flex items-center gap-2">
+                <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center gap-1.5">
                   <input
                     type="text"
                     value={input}
                     onChange={(e) => handleInputChange(e.target.value)}
-                    placeholder={`Or type what ${elderName} says...`}
-                    className="flex-1 rounded-full border border-stone-300/90 bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+                    placeholder={`Say or type...`}
+                    className="h-10 min-w-0 flex-1 rounded-full border border-[#D6CFC0] bg-white px-3.5 text-sm text-zinc-900 placeholder:text-stone-400 focus:border-[#473DE0] focus:outline-none sm:h-12"
                     disabled={busy || recording}
                   />
                   <button
                     type="submit"
                     disabled={busy || recording || !input.trim()}
                     aria-label="Send message"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0B0B0D] text-white transition hover:bg-neutral-800 disabled:opacity-40"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0B0B0D] text-white transition hover:bg-neutral-800 disabled:opacity-40 sm:h-12 sm:w-12"
                   >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                       <path d="M5 12h14M13 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </button>
                 </form>
               </div>
+
+              {messages.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {["Haan, theek hoon", "Dawai le li", "Thoda thak gayi"].map((phrase) => (
+                    <button
+                      key={phrase}
+                      type="button"
+                      disabled={busy || recording || consentMissing}
+                      onClick={() => handleQuickReply(phrase)}
+                      className="shrink-0 rounded-full border border-[#D5CFF8] bg-white/90 px-3 py-1 text-[11px] font-semibold text-[#473DE0] transition hover:bg-[#EEECFC] disabled:opacity-50"
+                    >
+                      {phrase}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-
-        {/* Warm Elder-Only Call Completion Card (no clinical/mood insights exposed) */}
-        {callResult && (
-          <section
-            ref={callResultRef}
-            className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-[26px] border border-emerald-200/80 bg-white p-5 shadow-sm"
-          >
-            <div>
-              <h2 className="font-serif text-lg font-medium text-slate-900">
-                Shukriya {elderName} · आज की बात पूरी हुई
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Thank you for chatting with Noor today. Wishing you a calm and healthy rest of the day!
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleStartCall}
-              className="rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800"
-            >
-              Talk Again →
-            </button>
-          </section>
-        )}
-
-        {/* Quiet Bottom Utility Taskbar for Elder Screen (PIN-gated Family switch) */}
-        <nav
-          aria-label="Elder utility taskbar"
-          className={`mt-5 grid gap-2 rounded-2xl bg-white/95 p-2 shadow-lg backdrop-blur-xs ${
-            messages.length > 0 ? "grid-cols-3" : "grid-cols-2"
-          }`}
-        >
-          {messages.length > 0 &&
-            (callResult && savedMessageCountRef.current >= messages.length ? (
-              <span className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200">
-                ✓ Done
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={handleCompleteCall}
-                disabled={busy || recording}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0B0B0D] px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
-              >
-                {completing ? "Saving..." : "End Call"}
-              </button>
-            ))}
-          <button
-            type="button"
-            onClick={handleStartCall}
-            disabled={busy || recording || consentMissing}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-950 transition hover:bg-amber-100 disabled:opacity-50"
-          >
-            <span>↺</span>
-            <span>Restart</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFamilyPinModal(true)}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2.5 text-xs font-semibold text-[#473DE0] transition hover:bg-violet-100"
-          >
-            <span>🔒</span>
-            <span>Family PIN</span>
-          </button>
-        </nav>
+        </footer>
       </main>
 
       {showFamilyPinModal && (

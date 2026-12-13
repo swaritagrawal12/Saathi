@@ -13,6 +13,8 @@ interface SaathiBrandMarkProps {
   size?: "sm" | "md";
   /** Render the brand line as an <h1> when used as the primary page heading. */
   asHeading?: boolean;
+  /** Render only "Saathi" in English without the Devanagari suffix. */
+  englishOnly?: boolean;
 }
 
 /** Warm Option 3C Saathi · साथी brand badge paired with bilingual typography. */
@@ -22,6 +24,7 @@ export function SaathiBrandMark({
   subtitle = "प्यार और देखभाल · Family Care",
   size = "md",
   asHeading = false,
+  englishOnly = false,
 }: SaathiBrandMarkProps) {
   const isSm = size === "sm";
   const imgSizeClass = isSm ? "h-9 w-9" : "h-11 w-11";
@@ -39,8 +42,13 @@ export function SaathiBrandMark({
 
   const titleContent = (
     <>
-      <span>Saathi</span>{" "}
-      <span className={`font-normal ${hindiColor}`}>साथी</span>
+      <span>Saathi</span>
+      {!englishOnly && (
+        <>
+          {" "}
+          <span className={`font-normal ${hindiColor}`}>साथी</span>
+        </>
+      )}
       {titleSuffix ? (
         <span className="font-normal"> {titleSuffix}</span>
       ) : null}
