@@ -3,6 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { FamilyPinModal } from "../components/FamilyPinModal";
+import {
+  CreatedProfileResult,
+  QuietNotebookOnboarding,
+} from "../components/QuietNotebookOnboarding";
 import { SaathiBrandMark } from "../components/SaathiBrandMark";
 import { SaathiCompanion } from "../components/SaathiCompanion";
 
@@ -26,6 +30,7 @@ const STORAGE_ROLE_KEY = "saathi_device_role";
 const STORAGE_ELDER_KEY = "saathi_device_elder";
 const STORAGE_DEVICE_TOKEN_KEY = "saathi_device_token";
 const STORAGE_PAIRED_LABEL_KEY = "saathi_paired_label";
+const STORAGE_FAMILY_PROFILE_KEY = "saathi_family_profile";
 
 function getTimeTheme(hour: number | null) {
   if (hour === null) {
@@ -79,6 +84,7 @@ export default function RoleLandingPage() {
   const [pairedTokenPresent, setPairedTokenPresent] = useState(false);
   const [wasElderPinned, setWasElderPinned] = useState(false);
   const [showFamilyPinGate, setShowFamilyPinGate] = useState(false);
+  const [notebookMode, setNotebookMode] = useState<"auto" | "force" | "off">("auto");
 
   useEffect(() => {
     let active = true;
@@ -86,6 +92,7 @@ export default function RoleLandingPage() {
       if (!active) return;
       const params = new URLSearchParams(window.location.search);
       const forceSwitch = params.get("switch") === "1";
+      const forceSetup = params.get("setup") === "1";
       const queryElder = params.get("elder");
       const savedRole = window.localStorage.getItem(STORAGE_ROLE_KEY);
       const savedElder = window.localStorage.getItem(STORAGE_ELDER_KEY);
@@ -94,16 +101,20 @@ export default function RoleLandingPage() {
       setPairedTokenPresent(hasToken);
       setWasElderPinned(savedRole === "elder");
 
-      if (!forceSwitch && savedRole === "family") {
-        const targetElder = queryElder || savedElder || "";
-        router.replace(buildTargetHref("family", targetElder));
-        return;
-      }
+      if (forceSetup) {
+        setNotebookMode("force");
+      } else {
+        if (!forceSwitch && savedRole === "family") {
+          const targetElder = queryElder || savedElder || "";
+          router.replace(buildTargetHref("family", targetElder));
+          return;
+        }
 
-      if (!forceSwitch && hasToken) {
-        const targetElder = queryElder || savedElder || "";
-        router.replace(buildTargetHref("elder", targetElder));
-        return;
+        if (!forceSwitch && hasToken) {
+          const targetElder = queryElder || savedElder || "";
+          router.replace(buildTargetHref("elder", targetElder));
+          return;
+        }
       }
 
       setClientHour(new Date().getHours());
@@ -269,6 +280,25 @@ export default function RoleLandingPage() {
     }
   }
 
+  function handleProfileCreated(result: CreatedProfileResult) {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+      window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+      window.localStorage.setItem(STORAGE_ROLE_KEY, "family");
+      window.localStorage.setItem(STORAGE_ELDER_KEY, result.elderName);
+      window.localStorage.setItem(
+        STORAGE_FAMILY_PROFILE_KEY,
+        JSON.stringify({
+          name: result.familyName,
+          phone: result.familyPhone,
+          address: result.familyAddress,
+          relation: result.relation,
+        }),
+      );
+    }
+    router.push(buildTargetHref("family", result.elderName));
+  }
+
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FAF6EF] px-4 text-center text-stone-700">
@@ -276,6 +306,30 @@ export default function RoleLandingPage() {
           <SaathiBrandMark surface="light" subtitle="Opening your Saathi space..." />
         </div>
       </div>
+    );
+  }
+
+  const shouldShowQuietNotebook =
+    notebookMode === "force" ||
+    (notebookMode === "auto" &&
+      (eldersLoaded
+        ? elders.length === 0
+        : !wasElderPinned && !pairedTokenPresent && !selectedElder));
+
+  if (shouldShowQuietNotebook) {
+    return (
+      <QuietNotebookOnboarding
+        apiUrl={API_URL}
+        existingEldersCount={elders.length}
+        onSwitchToElderPairing={() => {
+          setNotebookMode("off");
+          setRole("elder");
+        }}
+        onCancelToSwitcher={
+          elders.length > 0 ? () => setNotebookMode("off") : undefined
+        }
+        onProfileCreated={handleProfileCreated}
+      />
     );
   }
 
@@ -450,6 +504,13 @@ export default function RoleLandingPage() {
                           </button>
                         );
                       })}
+                      <button
+                        type="button"
+                        onClick={() => setNotebookMode("force")}
+                        className="rounded-full border border-dashed border-[#473DE0]/50 bg-[#F5F3FF] px-3 py-1 text-xs font-semibold text-[#473DE0] transition hover:bg-[#EAE6FF]"
+                      >
+                        + New Profile
+                      </button>
                     </div>
                   </div>
 
@@ -512,6 +573,15 @@ export default function RoleLandingPage() {
               </div>
               {pairingError && (
                 <p className="mt-2 text-xs font-medium text-rose-700">{pairingError}</p>
+              )}
+              {elders.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setNotebookMode("force")}
+                  className="mt-3 text-xs font-semibold text-amber-900 underline underline-offset-4 hover:text-amber-700"
+                >
+                  ← Setting up for the first time? Create Family &amp; Elder Profile instead
+                </button>
               )}
             </div>
           )}

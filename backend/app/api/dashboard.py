@@ -35,6 +35,8 @@ class CreateElderRequest(BaseModel):
     interests: list[str] = Field(default_factory=list)
     family_contact_name: str = Field(default="Swarit", min_length=1, max_length=80)
     family_relation: str = Field(default="family", min_length=1, max_length=40)
+    family_contact_phone: str | None = Field(default=None, max_length=30)
+    family_contact_address: str | None = Field(default=None, max_length=240)
     family_contact_email: str | None = Field(default=None, max_length=160)
     avatar_url: str | None = None
     phone: str | None = Field(default=None, max_length=30)
@@ -249,9 +251,13 @@ def create_elder(
         raise HTTPException(status_code=503, detail="Database is not configured.")
     try:
         contact: dict[str, Any] = {
-            "name": payload.family_contact_name,
-            "relation": payload.family_relation,
+            "name": payload.family_contact_name.strip() or "Family",
+            "relation": payload.family_relation.strip() or "family",
         }
+        if payload.family_contact_phone and payload.family_contact_phone.strip():
+            contact["phone"] = payload.family_contact_phone.strip()
+        if payload.family_contact_address and payload.family_contact_address.strip():
+            contact["address"] = payload.family_contact_address.strip()
         if payload.family_contact_email and payload.family_contact_email.strip():
             contact["email"] = payload.family_contact_email.strip()
         row = memory_store.create_elder(
