@@ -94,34 +94,56 @@ export function IncomingCallScreen({
         }
       }
 
-      // Classic warm two-burst telephone ringtone cadence (440 Hz + 480 Hz + soft harmonic)
+      // High-volume classic smartphone trilling ringtone (784-1568 Hz speaker-optimized + compressor)
       const now = ctx.currentTime;
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-10, now);
+      compressor.knee.setValueAtTime(12, now);
+      compressor.ratio.setValueAtTime(6, now);
+      compressor.attack.setValueAtTime(0.005, now);
+      compressor.release.setValueAtTime(0.15, now);
+      compressor.connect(ctx.destination);
+
       const bursts = [
-        { offset: 0.0, duration: 0.85 },
-        { offset: 1.1, duration: 0.85 },
+        { offset: 0.0, duration: 0.9 },
+        { offset: 1.08, duration: 0.9 },
       ];
       bursts.forEach(({ offset, duration }) => {
-        const oscA = ctx.createOscillator();
-        const oscB = ctx.createOscillator();
+        const oscLow = ctx.createOscillator();
+        const oscMid = ctx.createOscillator();
+        const oscBell = ctx.createOscillator();
         const gain = ctx.createGain();
-        oscA.type = "sine";
-        oscB.type = "sine";
-        oscA.frequency.setValueAtTime(440, now + offset);
-        oscB.frequency.setValueAtTime(480, now + offset);
+        oscLow.type = "triangle";
+        oscMid.type = "sine";
+        oscBell.type = "sine";
+
+        // Rapid ring trill every 60ms so it sounds like an unmistakable loud phone ring
+        const stepSec = 0.06;
+        const steps = Math.floor(duration / stepSec);
+        for (let i = 0; i <= steps; i += 1) {
+          const t = now + offset + i * stepSec;
+          const highPhase = i % 2 === 1;
+          oscLow.frequency.setValueAtTime(highPhase ? 880 : 784, t);
+          oscMid.frequency.setValueAtTime(highPhase ? 1174.66 : 1046.5, t);
+          oscBell.frequency.setValueAtTime(highPhase ? 1760 : 1567.98, t);
+        }
 
         gain.gain.setValueAtTime(0.0001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.11, now + offset + 0.05);
-        gain.gain.setValueAtTime(0.11, now + offset + duration - 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.62, now + offset + 0.035);
+        gain.gain.setValueAtTime(0.62, now + offset + duration - 0.06);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
 
-        oscA.connect(gain);
-        oscB.connect(gain);
-        gain.connect(ctx.destination);
+        oscLow.connect(gain);
+        oscMid.connect(gain);
+        oscBell.connect(gain);
+        gain.connect(compressor);
 
-        oscA.start(now + offset);
-        oscB.start(now + offset);
-        oscA.stop(now + offset + duration + 0.02);
-        oscB.stop(now + offset + duration + 0.02);
+        oscLow.start(now + offset);
+        oscMid.start(now + offset);
+        oscBell.start(now + offset);
+        oscLow.stop(now + offset + duration + 0.02);
+        oscMid.stop(now + offset + duration + 0.02);
+        oscBell.stop(now + offset + duration + 0.02);
       });
     };
 
