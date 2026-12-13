@@ -2,6 +2,7 @@ services:
   - type: web
     name: saathi-api
     runtime: docker
+    plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
