@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.api.chat import get_memory_store_dependency
 from app.main import app
+from app.memory.store import hash_family_pin, verify_family_pin
 
 
 class FakeDashboardStore:
@@ -11,6 +12,7 @@ class FakeDashboardStore:
         self.need_updates: list[tuple[str, str]] = []
         self.alert_updates: list[tuple[str, str]] = []
         self.reminder_updates: list[tuple[str, str]] = []
+        self.pin_hashes: dict[str, str] = {}
 
     def get_dashboard_snapshot(self, *, elder_name: str, limit: int = 14) -> dict:
         if elder_name.lower() == "unknown":
@@ -150,6 +152,9 @@ class FakeDashboardStore:
     def create_elder(self, **kwargs) -> dict:
         if kwargs["name"].lower() == "mummy":
             raise ValueError("Profile 'Mummy' already exists.")
+        pin = kwargs.get("family_pin")
+        if pin:
+            self.pin_hashes[kwargs["name"].lower()] = hash_family_pin(pin)
         return {
             "id": "elder-2",
             "name": kwargs["name"],
@@ -160,11 +165,15 @@ class FakeDashboardStore:
             "family_contacts": kwargs["family_contacts"],
             "avatar_url": kwargs["avatar_url"],
             "phone": kwargs.get("phone"),
+            "has_family_pin": bool(pin),
         }
 
     def update_elder_profile(self, *, elder_id: str, **kwargs) -> dict | None:
         if elder_id != "elder-1":
             return None
+        pin = kwargs.get("family_pin")
+        if pin:
+            self.pin_hashes["mummy"] = hash_family_pin(pin)
         return {
             "id": "elder-1",
             "name": "Mummy",
@@ -175,6 +184,19 @@ class FakeDashboardStore:
             "family_contacts": [{"name": "Swarit"}],
             "avatar_url": kwargs.get("avatar_url"),
             "phone": kwargs.get("phone"),
+            "has_family_pin": "mummy" in self.pin_hashes,
+        }
+
+    def verify_elder_family_pin(self, *, elder_name: str, pin: str) -> dict | None:
+        if elder_name.lower() not in {"mummy", "papa"}:
+            return None
+        stored = self.pin_hashes.get(elder_name.lower())
+        has_pin = bool(stored)
+        return {
+            "elder_id": "elder-1" if elder_name.lower() == "mummy" else "elder-2",
+            "elder_name": elder_name,
+            "has_pin": has_pin,
+            "verified": verify_family_pin(pin, stored) if has_pin else False,
         }
 
     def create_reminder(self, **kwargs) -> dict | None:
@@ -379,3 +401,67 @@ def test_dashboard_test_email_endpoint() -> None:
     assert res.json()["sent"] is True
     assert res.json()["recipient"] == "swarit@example.com"
     assert res.json()["message_id"] == "email_abc"
+
+
+def test_family_pin_setup_and_verification() -> None:
+    fake = FakeDashboardStore()
+    app.dependency_overrides[get_memory_store_dependency] = lambda: fake
+    try:
+        client = TestClient(app)
+
+        # Before PIN is set on Mummy, Option A blocks verification with has_pin=False
+        unset_res = client.post(
+            "/dashboard/verify-pin",
+            json={"elder_name": "Mummy", "pin": "1234"},
+        )
+        assert unset_res.status_code == 200
+        assert unset_res.json()["has_pin"] is False
+        assert unset_res.json()["verified"] is False
+
+        # Setting PIN via PATCH enables strict verification
+        patch_res = client.patch(
+            "/dashboard/elders/elder-1",
+            json={"family_pin": "2468"},
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["has_family_pin"] is True
+
+        wrong_res = client.post(
+            "/dashboard/verify-pin",
+            json={"elder_name": "Mummy", "pin": "0000"},
+        )
+        assert wrong_res.status_code == 200
+        assert wrong_res.json()["has_pin"] is True
+        assert wrong_res.json()["verified"] is False
+
+        ok_res = client.post(
+            "/dashboard/verify-pin",
+            json={"elder_name": "Mummy", "pin": "2468"},
+        )
+        assert ok_res.status_code == 200
+        assert ok_res.json()["has_pin"] is True
+        assert ok_res.json()["verified"] is True
+
+        # Creating a new elder profile with a PIN hashes & verifies cleanly
+        create_res = client.post(
+            "/dashboard/elders",
+            json={"name": "Papa", "family_pin": "5588"},
+        )
+        assert create_res.status_code == 201
+        assert create_res.json()["has_family_pin"] is True
+
+        papa_ok = client.post(
+            "/dashboard/verify-pin",
+            json={"elder_name": "Papa", "pin": "5588"},
+        )
+        assert papa_ok.status_code == 200
+        assert papa_ok.json()["verified"] is True
+
+        # Reject non-numeric or too-short PINs
+        bad_pin = client.post(
+            "/dashboard/elders",
+            json={"name": "Nani", "family_pin": "12"},
+        )
+        assert bad_pin.status_code == 422
+    finally:
+        app.dependency_overrides.clear()

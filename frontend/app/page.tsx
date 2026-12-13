@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { FamilyPinModal } from "../components/FamilyPinModal";
 import { SaathiBrandMark } from "../components/SaathiBrandMark";
 import { SaathiCompanion } from "../components/SaathiCompanion";
 
@@ -75,6 +76,8 @@ export default function RoleLandingPage() {
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [pairedTokenPresent, setPairedTokenPresent] = useState(false);
+  const [wasElderPinned, setWasElderPinned] = useState(false);
+  const [showFamilyPinGate, setShowFamilyPinGate] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -86,7 +89,15 @@ export default function RoleLandingPage() {
       const savedRole = window.localStorage.getItem(STORAGE_ROLE_KEY);
       const savedElder = window.localStorage.getItem(STORAGE_ELDER_KEY);
       const savedToken = window.localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
-      setPairedTokenPresent(Boolean(savedToken));
+      const hasToken = Boolean(savedToken);
+      setPairedTokenPresent(hasToken);
+      setWasElderPinned(savedRole === "elder");
+
+      if (!forceSwitch && hasToken) {
+        const targetElder = queryElder || savedElder || "Mummy";
+        router.replace(buildTargetHref("elder", targetElder));
+        return;
+      }
 
       if (
         !forceSwitch &&
@@ -182,7 +193,7 @@ export default function RoleLandingPage() {
     [elders, selectedElder],
   );
 
-  function handleEnterSaathi() {
+  function completeEnterSaathi() {
     if (typeof window !== "undefined") {
       if (role === "family") {
         // Switching to Family mode clears any elder device token so this phone never rings.
@@ -198,6 +209,14 @@ export default function RoleLandingPage() {
       }
     }
     router.push(buildTargetHref(role, selectedElder));
+  }
+
+  function handleEnterSaathi() {
+    if (role === "family" && (pairedTokenPresent || wasElderPinned)) {
+      setShowFamilyPinGate(true);
+      return;
+    }
+    completeEnterSaathi();
   }
 
   async function handlePairWithCode() {
@@ -251,7 +270,9 @@ export default function RoleLandingPage() {
   const moodLabel =
     liveStatus?.latest_mood != null ? `Mood ${liveStatus.latest_mood}/5` : "Ready";
   const statusDetail = isElder
-    ? `${selectedElder} · ${moodLabel} · ${medCount > 0 ? `${medCount} daily med reminder(s)` : "Voice check-in ready"}`
+    ? pairedTokenPresent
+      ? `${selectedElder} · Connected · ${medCount > 0 ? `${medCount} daily med reminder(s)` : "Voice check-in ready"}`
+      : "Enter 6-digit Family Pairing Code to connect this Elder phone"
     : `${selectedElder} · ${moodLabel} · ${liveStatus?.open_needs_count ?? 0} open need(s)`;
 
   return (
@@ -289,7 +310,9 @@ export default function RoleLandingPage() {
               </p>
               <h1 className="mt-1 font-serif text-2xl leading-snug font-medium text-white sm:text-3xl">
                 {isElder
-                  ? `“Chaliye ${selectedElder}, aaj ki pyaari gupshup shuru karein?”`
+                  ? pairedTokenPresent
+                    ? `“Chaliye ${selectedElder}, aaj ki pyaari gupshup shuru karein?”`
+                    : "“Namaste! Apna 6-digit family pairing code dalein.”"
                   : `“Swagat hai! ${selectedElder} ki daily wellness aur updates dekhein.”`}
               </h1>
               <div className="mt-3 inline-flex max-w-full items-center gap-2 rounded-2xl bg-white/15 px-3.5 py-2 text-xs text-indigo-50 backdrop-blur-xs">
@@ -368,59 +391,60 @@ export default function RoleLandingPage() {
             </button>
           </div>
 
-          {/* Dynamic Elder Profile Selector + Mode Peek */}
-          <div className="rounded-2xl border border-[#E6DFD2] bg-white p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-stone-700">
-                Elder Profile
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {elders.map((profile) => {
-                  const active =
-                    profile.name.toLowerCase() === selectedElder.toLowerCase();
-                  return (
-                    <button
-                      key={profile.id ?? profile.name}
-                      type="button"
-                      onClick={() => setSelectedElder(profile.name)}
-                      className={`rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
-                        active
-                          ? "border-zinc-900 bg-zinc-900 text-white shadow-2xs"
-                          : "border-[#D6CCBC] bg-[#FAF6EF] text-zinc-900 hover:bg-[#EFE7D8]"
-                      }`}
-                    >
-                      {profile.name}
-                    </button>
-                  );
-                })}
+          {/* Family Mode: Dynamic Elder Profile Selector + Mode Peek */}
+          {!isElder && (
+            <div className="rounded-2xl border border-[#E6DFD2] bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-stone-700">
+                  Elder Profile
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {elders.map((profile) => {
+                    const active =
+                      profile.name.toLowerCase() === selectedElder.toLowerCase();
+                    return (
+                      <button
+                        key={profile.id ?? profile.name}
+                        type="button"
+                        onClick={() => setSelectedElder(profile.name)}
+                        className={`rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
+                          active
+                            ? "border-zinc-900 bg-zinc-900 text-white shadow-2xs"
+                            : "border-[#D6CCBC] bg-[#FAF6EF] text-zinc-900 hover:bg-[#EFE7D8]"
+                        }`}
+                      >
+                        {profile.name}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+
+              <p className="mt-2.5 text-xs text-[#473DE0]">
+                {`Opens ${selectedElder}'s Family Care Dashboard with 14-day baseline, Noor studio & alerts.`}
+              </p>
             </div>
+          )}
 
-            <p
-              className={`mt-2.5 text-xs ${
-                isElder ? "text-amber-900" : "text-[#473DE0]"
-              }`}
-            >
-              {isElder
-                ? `Opens ${selectedElder}'s warm voice companion directly with 1-tap mic & 112 help.`
-                : `Opens ${selectedElder}'s Family Care Dashboard with 14-day baseline, Noor studio & alerts.`}
-            </p>
-          </div>
-
+          {/* Elder Mode: Must connect via 6-Digit Pairing Code first (and stays connected) */}
           {isElder && (
             <div className="rounded-2xl border border-amber-200 bg-[#FFF9EC] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-bold text-amber-950">
-                    Connect Elder Phone with Family 6-Digit Code
+                    {pairedTokenPresent
+                      ? `Connected to ${selectedElder}'s Profile`
+                      : "Step 2 · Enter 6-Digit Family Pairing Code"}
                   </p>
                   <p className="text-[11px] text-amber-900/80">
-                    Locks this phone to the elder profile so calls ring only here (₹0 in-app sync).
+                    {pairedTokenPresent
+                      ? "This phone stays linked to this elder profile automatically on every launch."
+                      : "Ask your family member for the 6-digit code from their Family Dashboard. Once connected, it stays connected."}
                   </p>
                 </div>
                 {pairedTokenPresent && (
                   <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                    ✓ Phone Paired
+                    ✓ Connected
                   </span>
                 )}
               </div>
@@ -435,7 +459,11 @@ export default function RoleLandingPage() {
                     setPairCodeInput(e.target.value);
                     if (pairingError) setPairingError(null);
                   }}
-                  placeholder="Enter 6-digit code (e.g. 482910)"
+                  placeholder={
+                    pairedTokenPresent
+                      ? "Switch elder? Enter new 6-digit code"
+                      : "Enter 6-digit code (e.g. 482910)"
+                  }
                   className="flex-1 rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 text-center font-mono text-base font-bold tracking-[0.22em] text-zinc-900 placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-stone-400 focus:border-amber-500 focus:outline-none"
                 />
                 <button
@@ -444,7 +472,7 @@ export default function RoleLandingPage() {
                   onClick={() => void handlePairWithCode()}
                   className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-amber-700 disabled:opacity-50"
                 >
-                  {pairingBusy ? "Connecting..." : "Connect Phone →"}
+                  {pairingBusy ? "Connecting..." : "Connect & Stay Linked →"}
                 </button>
               </div>
               {pairingError && (
@@ -453,47 +481,67 @@ export default function RoleLandingPage() {
             </div>
           )}
 
-          {/* Pin Role to Device Toggle */}
-          <button
-            type="button"
-            onClick={() => setPinDevice((prev) => !prev)}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#E6DFD2] bg-white px-4 py-3 text-left transition hover:bg-[#FFFDF9]"
-          >
-            <div>
-              <p className="text-sm font-semibold text-zinc-900">
-                Pin role to this device
-              </p>
-              <p className="text-xs text-stone-500">
-                {pinDevice
-                  ? `Auto-opens ${isElder ? "Elder Mode" : "Family Dashboard"} on next launch`
-                  : "Ask Elder vs Family each time"}
-              </p>
-            </div>
-            <span
-              className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition ${
-                pinDevice ? "justify-end bg-[#473DE0]" : "justify-start bg-zinc-300"
-              }`}
-            >
-              <span className="h-5 w-5 rounded-full bg-white shadow-xs" />
-            </span>
-          </button>
+          {/* Pin Role to Device Toggle (for Family Mode or already-paired Elder Mode) */}
+          {(!isElder || pairedTokenPresent) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setPinDevice((prev) => !prev)}
+                className="flex w-full items-center justify-between rounded-2xl border border-[#E6DFD2] bg-white px-4 py-3 text-left transition hover:bg-[#FFFDF9]"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-zinc-900">
+                    Pin role to this device
+                  </p>
+                  <p className="text-xs text-stone-500">
+                    {pinDevice
+                      ? `Auto-opens ${isElder ? "Elder Mode" : "Family Dashboard"} on next launch`
+                      : "Ask Elder vs Family each time"}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition ${
+                    pinDevice ? "justify-end bg-[#473DE0]" : "justify-start bg-zinc-300"
+                  }`}
+                >
+                  <span className="h-5 w-5 rounded-full bg-white shadow-xs" />
+                </span>
+              </button>
 
-          {/* Primary Launch CTA */}
-          <button
-            type="button"
-            onClick={handleEnterSaathi}
-            className={`w-full rounded-full px-6 py-3.5 text-sm font-semibold text-white shadow-md transition active:scale-[0.99] ${
-              isElder
-                ? "bg-zinc-900 hover:bg-zinc-800"
-                : "bg-[#473DE0] hover:bg-[#3B32C4]"
-            }`}
-          >
-            {isElder
-              ? `Open Noor for ${selectedElder} · बातचीत शुरू करें →`
-              : `Open Family Dashboard for ${selectedElder} →`}
-          </button>
+              {/* Primary Launch CTA */}
+              <button
+                type="button"
+                onClick={handleEnterSaathi}
+                className={`w-full rounded-full px-6 py-3.5 text-sm font-semibold text-white shadow-md transition active:scale-[0.99] ${
+                  isElder
+                    ? "bg-zinc-900 hover:bg-zinc-800"
+                    : "bg-[#473DE0] hover:bg-[#3B32C4]"
+                }`}
+              >
+                {isElder
+                  ? `Open Noor for ${selectedElder} · बातचीत शुरू करें →`
+                  : pairedTokenPresent || wasElderPinned
+                    ? `🔒 Unlock Family Dashboard for ${selectedElder} →`
+                    : `Open Family Dashboard for ${selectedElder} →`}
+              </button>
+            </>
+          )}
         </section>
       </main>
+
+      {showFamilyPinGate && (
+        <FamilyPinModal
+          elderName={selectedElder}
+          title="Enter Family Access PIN"
+          subtitle={`This device was set up for ${selectedElder}. Enter the Family PIN to switch into Family Dashboard & Insights.`}
+          confirmLabel="Switch to Family →"
+          onVerified={() => {
+            setShowFamilyPinGate(false);
+            completeEnterSaathi();
+          }}
+          onCancel={() => setShowFamilyPinGate(false)}
+        />
+      )}
     </div>
   );
 }

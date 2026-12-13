@@ -24,6 +24,7 @@ class ElderInfo(BaseModel):
     avatar_url: str | None = None
     phone: str | None = None
     consent_date: datetime | None = None
+    has_family_pin: bool = False
 
 
 class CreateElderRequest(BaseModel):
@@ -38,6 +39,7 @@ class CreateElderRequest(BaseModel):
     avatar_url: str | None = None
     phone: str | None = Field(default=None, max_length=30)
     consent_granted: bool = True
+    family_pin: str | None = Field(default=None, max_length=6)
 
     @field_validator("name")
     @classmethod
@@ -46,6 +48,18 @@ class CreateElderRequest(BaseModel):
         if not stripped:
             raise ValueError("Elder profile name cannot be blank.")
         return stripped
+
+    @field_validator("family_pin")
+    @classmethod
+    def validate_family_pin(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if not cleaned.isdigit() or not (4 <= len(cleaned) <= 6):
+            raise ValueError("Family PIN must be 4 to 6 digits.")
+        return cleaned
 
 
 class UpdateElderProfileRequest(BaseModel):
@@ -57,6 +71,31 @@ class UpdateElderProfileRequest(BaseModel):
     phone: str | None = Field(default=None, max_length=30)
     consent_granted: bool | None = None
     family_alert_email: str | None = Field(default=None, max_length=160)
+    family_pin: str | None = Field(default=None, max_length=6)
+
+    @field_validator("family_pin")
+    @classmethod
+    def validate_update_family_pin(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if not cleaned.isdigit() or not (4 <= len(cleaned) <= 6):
+            raise ValueError("Family PIN must be 4 to 6 digits.")
+        return cleaned
+
+
+class VerifyPinRequest(BaseModel):
+    elder_name: str = Field(min_length=1, max_length=80)
+    pin: str = Field(min_length=1, max_length=12)
+
+
+class VerifyPinResponse(BaseModel):
+    elder_id: str | None = None
+    elder_name: str
+    has_pin: bool
+    verified: bool
 
 
 class DashboardCall(BaseModel):
@@ -225,6 +264,7 @@ def create_elder(
             avatar_url=payload.avatar_url,
             phone=payload.phone,
             consent_granted=payload.consent_granted,
+            family_pin=payload.family_pin,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -237,23 +277,44 @@ def update_elder_profile(
     payload: UpdateElderProfileRequest,
     memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
 ) -> ElderInfo:
-    """Update an elder's photo, consent, alert email, or profile details."""
+    """Update an elder's photo, consent, alert email, family PIN, or profile details."""
     if memory_store is None:
         raise HTTPException(status_code=503, detail="Database is not configured.")
-    row = memory_store.update_elder_profile(
-        elder_id=elder_id,
-        avatar_url=payload.avatar_url,
-        preferred_language=payload.preferred_language,
-        call_time=payload.call_time,
-        medicines=payload.medicines,
-        interests=payload.interests,
-        phone=payload.phone,
-        consent_granted=payload.consent_granted,
-        family_alert_email=payload.family_alert_email,
-    )
+    try:
+        row = memory_store.update_elder_profile(
+            elder_id=elder_id,
+            avatar_url=payload.avatar_url,
+            preferred_language=payload.preferred_language,
+            call_time=payload.call_time,
+            medicines=payload.medicines,
+            interests=payload.interests,
+            phone=payload.phone,
+            consent_granted=payload.consent_granted,
+            family_alert_email=payload.family_alert_email,
+            family_pin=payload.family_pin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if row is None:
         raise HTTPException(status_code=404, detail="Elder profile not found")
     return ElderInfo.model_validate(row)
+
+
+@router.post("/verify-pin", response_model=VerifyPinResponse)
+def verify_elder_pin(
+    payload: VerifyPinRequest,
+    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
+) -> VerifyPinResponse:
+    """Verify the Family Access PIN before allowing a switch from Elder Mode to Family Dashboard."""
+    if memory_store is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    result = memory_store.verify_elder_family_pin(
+        elder_name=payload.elder_name,
+        pin=payload.pin,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Elder '{payload.elder_name}' not found.")
+    return VerifyPinResponse(**result)
 
 
 @router.post("/reminders", response_model=DashboardReminder, status_code=201)

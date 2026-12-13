@@ -53,6 +53,7 @@ type ElderInfo = {
   avatar_url: string | null;
   phone: string | null;
   consent_date?: string | null;
+  has_family_pin?: boolean;
 };
 
 type DashboardCall = {
@@ -807,8 +808,13 @@ export default function DashboardPage() {
   const [newContactEmail, setNewContactEmail] = useState("");
   const [newConsentGranted, setNewConsentGranted] = useState(true);
   const [newPhone, setNewPhone] = useState("");
+  const [newFamilyPin, setNewFamilyPin] = useState("");
   const [newAvatarUrl, setNewAvatarUrl] = useState<string | null>(null);
   const [savingElder, setSavingElder] = useState(false);
+
+  const [familyPinInput, setFamilyPinInput] = useState("");
+  const [savingFamilyPin, setSavingFamilyPin] = useState(false);
+  const [familyPinNotice, setFamilyPinNotice] = useState<string | null>(null);
 
   // Direct family call + Alert email modal state
   const [showCallModal, setShowCallModal] = useState(false);
@@ -1118,6 +1124,12 @@ export default function DashboardPage() {
     const cleanName = newName.trim();
     if (!cleanName) return;
 
+    const cleanPin = newFamilyPin.replace(/\D/g, "");
+    if (cleanPin.length < 4 || cleanPin.length > 6) {
+      setError("Please set a 4 to 6 digit Family Access PIN for switching to Dashboard.");
+      return;
+    }
+
     setSavingElder(true);
     setError(null);
     try {
@@ -1145,6 +1157,7 @@ export default function DashboardPage() {
           phone: newPhone.trim() || null,
           avatar_url: newAvatarUrl,
           consent_granted: newConsentGranted,
+          family_pin: cleanPin,
         }),
       });
       const body = await res.json();
@@ -1162,11 +1175,44 @@ export default function DashboardPage() {
       setNewContactEmail("");
       setNewConsentGranted(true);
       setNewPhone("");
+      setNewFamilyPin("");
       setNewAvatarUrl(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add profile");
     } finally {
       setSavingElder(false);
+    }
+  }
+
+  async function handleSaveFamilyPin(e: FormEvent) {
+    e.preventDefault();
+    if (!data?.elder?.id) return;
+    const cleaned = familyPinInput.replace(/\D/g, "");
+    if (cleaned.length < 4 || cleaned.length > 6) {
+      setFamilyPinNotice("Enter a 4 to 6 digit PIN.");
+      return;
+    }
+    setSavingFamilyPin(true);
+    setFamilyPinNotice(null);
+    try {
+      const res = await fetch(`${API_URL}/dashboard/elders/${data.elder.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ family_pin: cleaned }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Could not save Family PIN");
+      }
+      setFamilyPinInput("");
+      setFamilyPinNotice(
+        `Family PIN saved for ${data.elder.name}. Elder phone now requires this PIN to open Family Dashboard.`,
+      );
+      await refreshCurrent();
+    } catch (err) {
+      setFamilyPinNotice(err instanceof Error ? err.message : "Could not save PIN");
+    } finally {
+      setSavingFamilyPin(false);
     }
   }
 
@@ -3675,6 +3721,71 @@ export default function DashboardPage() {
                         {pairingNotice}
                       </p>
                     )}
+
+                    {/* Family Access PIN Setup (protects switching from Elder -> Family) */}
+                    <form
+                      onSubmit={handleSaveFamilyPin}
+                      className="mt-3 border-t border-slate-100 pt-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                            🔒 Family Access PIN
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {data?.elder?.has_family_pin
+                              ? `PIN active — required to open ${elderName}'s Family Dashboard from Elder Mode.`
+                              : `Set a 4–6 digit PIN to lock Family insights away from ${elderName}'s phone.`}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            data?.elder?.has_family_pin
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-100 text-amber-900"
+                          }`}
+                        >
+                          {data?.elder?.has_family_pin ? "PIN Set ✓" : "Not Set"}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex gap-2">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={familyPinInput}
+                          onChange={(e) => {
+                            setFamilyPinInput(
+                              e.target.value.replace(/\D/g, "").slice(0, 6),
+                            );
+                            if (familyPinNotice) setFamilyPinNotice(null);
+                          }}
+                          placeholder={
+                            data?.elder?.has_family_pin
+                              ? "New PIN (4–6 digits)"
+                              : "Set 4–6 digit PIN"
+                          }
+                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-bold tracking-widest text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:tracking-normal focus:border-[#473DE0] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingFamilyPin || familyPinInput.length < 4}
+                          className="rounded-full bg-[#473DE0] px-3.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#3B32C4] disabled:opacity-50"
+                        >
+                          {savingFamilyPin
+                            ? "Saving..."
+                            : data?.elder?.has_family_pin
+                              ? "Update PIN"
+                              : "Save PIN"}
+                        </button>
+                      </div>
+                      {familyPinNotice && (
+                        <p className="mt-1.5 text-[11px] font-medium text-indigo-900">
+                          {familyPinNotice}
+                        </p>
+                      )}
+                    </form>
                   </div>
                 </div>
               </section>
@@ -4069,6 +4180,25 @@ export default function DashboardPage() {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-600">
+                  Family Access PIN * (4–6 digits — required to switch from Elder Mode to Dashboard)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  minLength={4}
+                  value={newFamilyPin}
+                  onChange={(e) =>
+                    setNewFamilyPin(e.target.value.replace(/\D/g, "").slice(0, 6))
+                  }
+                  placeholder="e.g. 2468"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm font-bold tracking-widest"
+                  required
+                />
+              </div>
+
               <label className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
                 <input
                   type="checkbox"
@@ -4095,7 +4225,7 @@ export default function DashboardPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={savingElder || !newName.trim()}
+                  disabled={savingElder || !newName.trim() || newFamilyPin.length < 4}
                   className="rounded-xl bg-[#0B0B0D] px-4 py-2 text-sm font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
                 >
                   {savingElder ? "Saving..." : "Create Profile"}

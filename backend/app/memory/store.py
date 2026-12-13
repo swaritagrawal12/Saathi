@@ -1,6 +1,9 @@
 from dataclasses import dataclass, replace
+import hashlib
+import hmac
 import json
 import logging
+import secrets
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -33,6 +36,33 @@ def _is_valid_uuid(value: str) -> bool:
         return True
     except (ValueError, TypeError):
         return False
+
+
+def hash_family_pin(pin: str) -> str:
+    """Hash a 4-6 digit Family Access PIN using salted PBKDF2-HMAC-SHA256."""
+    cleaned = (pin or "").strip()
+    if not cleaned.isdigit() or not (4 <= len(cleaned) <= 6):
+        raise ValueError("Family PIN must be 4 to 6 digits.")
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", cleaned.encode("utf-8"), salt, 120_000)
+    return f"pbkdf2_sha256${salt.hex()}${digest.hex()}"
+
+
+def verify_family_pin(pin: str, stored_hash: str | None) -> bool:
+    """Verify a candidate PIN against a stored PBKDF2 hash in constant time."""
+    cleaned = (pin or "").strip()
+    if not cleaned or not stored_hash:
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        salt = bytes.fromhex(parts[1])
+        expected = bytes.fromhex(parts[2])
+    except ValueError:
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", cleaned.encode("utf-8"), salt, 120_000)
+    return hmac.compare_digest(candidate, expected)
 
 
 def trim_memory_pack_to_budget(
@@ -725,7 +755,8 @@ class PostgresMemoryStore:
                   family_contacts,
                   avatar_url,
                   phone,
-                  consent_date
+                  consent_date,
+                  (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
                 from public.elders
                 where lower(name) = lower(%s)
                 order by created_at asc
@@ -883,7 +914,8 @@ class PostgresMemoryStore:
                   family_contacts,
                   avatar_url,
                   phone,
-                  consent_date
+                  consent_date,
+                  (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
                 from public.elders
                 order by created_at asc
                 """
@@ -901,11 +933,13 @@ class PostgresMemoryStore:
         avatar_url: str | None = None,
         phone: str | None = None,
         consent_granted: bool = True,
+        family_pin: str | None = None,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Elder profile name cannot be blank.")
         clean_phone = phone.strip() if phone and phone.strip() else None
+        pin_hash = hash_family_pin(family_pin) if family_pin and family_pin.strip() else None
         with self._connect() as conn:
             existing = conn.execute(
                 "select id from public.elders where lower(name) = lower(%s) limit 1",
@@ -918,9 +952,9 @@ class PostgresMemoryStore:
                 """
                 insert into public.elders (
                   name, preferred_language, call_time, medicines, interests,
-                  family_contacts, avatar_url, phone, consent_date
+                  family_contacts, avatar_url, phone, consent_date, family_pin_hash
                 )
-                values (%s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, case when %s then now() else null end)
+                values (%s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, case when %s then now() else null end, %s)
                 returning
                   id::text as id,
                   name,
@@ -931,7 +965,8 @@ class PostgresMemoryStore:
                   family_contacts,
                   avatar_url,
                   phone,
-                  consent_date
+                  consent_date,
+                  (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
                 """,
                 (
                     clean_name,
@@ -943,6 +978,7 @@ class PostgresMemoryStore:
                     avatar_url,
                     clean_phone,
                     consent_granted,
+                    pin_hash,
                 ),
             ).fetchone()
             conn.commit()
@@ -960,9 +996,11 @@ class PostgresMemoryStore:
         phone: str | None = None,
         consent_granted: bool | None = None,
         family_alert_email: str | None = None,
+        family_pin: str | None = None,
     ) -> dict[str, Any] | None:
         if not _is_valid_uuid(elder_id):
             return None
+        pin_hash = hash_family_pin(family_pin) if family_pin is not None and family_pin.strip() else None
         with self._connect() as conn:
             next_contacts_json: str | None = None
             if family_alert_email is not None:
@@ -996,6 +1034,7 @@ class PostgresMemoryStore:
                   interests = coalesce(%s::jsonb, interests),
                   phone = case when %s is not null then nullif(trim(%s), '') else phone end,
                   family_contacts = coalesce(%s::jsonb, family_contacts),
+                  family_pin_hash = coalesce(%s, family_pin_hash),
                   consent_date = case
                     when %s is true then coalesce(consent_date, now())
                     when %s is false then null
@@ -1012,7 +1051,8 @@ class PostgresMemoryStore:
                   family_contacts,
                   avatar_url,
                   phone,
-                  consent_date
+                  consent_date,
+                  (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
                 """,
                 (
                     avatar_url,
@@ -1023,6 +1063,7 @@ class PostgresMemoryStore:
                     phone,
                     phone,
                     next_contacts_json,
+                    pin_hash,
                     consent_granted,
                     consent_granted,
                     elder_id,
@@ -1030,6 +1071,29 @@ class PostgresMemoryStore:
             ).fetchone()
             conn.commit()
             return row
+
+    def verify_elder_family_pin(self, *, elder_name: str, pin: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                select id::text as id, name, family_pin_hash
+                from public.elders
+                where lower(name) = lower(%s)
+                order by created_at asc
+                limit 1
+                """,
+                (elder_name.strip(),),
+            ).fetchone()
+            if not row:
+                return None
+            stored_hash = row.get("family_pin_hash")
+            has_pin = bool(stored_hash and str(stored_hash).strip())
+            return {
+                "elder_id": row["id"],
+                "elder_name": row["name"],
+                "has_pin": has_pin,
+                "verified": verify_family_pin(pin, stored_hash) if has_pin else False,
+            }
 
     def get_elder_alert_target(
         self, *, elder_name: str, fallback_email: str = ""

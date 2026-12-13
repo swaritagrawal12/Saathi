@@ -1,18 +1,15 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { FamilyPinModal } from "../../components/FamilyPinModal";
 import {
   IncomingCallPayload,
   IncomingCallScreen,
 } from "../../components/IncomingCallScreen";
 import {
   CompanionState,
-  EmotionTag,
-  NoorMoodEmoji,
   SaathiCompanion,
-  inferLiveMoodFromMessage,
 } from "../../components/SaathiCompanion";
 import { SaathiBrandMark } from "../../components/SaathiBrandMark";
 
@@ -146,9 +143,6 @@ export default function Home() {
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [speaking, setSpeaking] = useState(false);
   const [completing, setCompleting] = useState(false);
-  const [liveMood, setLiveMood] = useState<number>(4);
-  const [liveEmotion, setLiveEmotion] = useState<EmotionTag>("content");
-  const [liveNote, setLiveNote] = useState<string>("Ready when you are.");
   const [liveSafetyAlert, setLiveSafetyAlert] = useState<LiveSafetyAlert | null>(null);
   const [callResult, setCallResult] = useState<CompleteCallResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -157,7 +151,11 @@ export default function Home() {
   const [incomingCall, setIncomingCall] = useState<IncomingCallJob | null>(null);
   const [deviceToken, setDeviceToken] = useState<string | null>(null);
   const [pairedLocked, setPairedLocked] = useState<boolean>(false);
-  const [confirmUnpair, setConfirmUnpair] = useState<boolean>(false);
+  const [pairingChecked, setPairingChecked] = useState<boolean>(false);
+  const [pairCodeInput, setPairCodeInput] = useState<string>("");
+  const [pairingBusy, setPairingBusy] = useState<boolean>(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [showFamilyPinModal, setShowFamilyPinModal] = useState<boolean>(false);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
@@ -169,7 +167,12 @@ export default function Home() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const storedToken = window.localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
-    if (!storedToken) return;
+    if (!storedToken) {
+      const rafId = window.requestAnimationFrame(() => {
+        setPairingChecked(true);
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
 
     let cancelled = false;
     async function verifyToken(token: string) {
@@ -201,6 +204,10 @@ export default function Home() {
         if (!cancelled) {
           setDeviceToken(token);
           setPairedLocked(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setPairingChecked(true);
         }
       }
     }
@@ -553,31 +560,6 @@ export default function Home() {
     }
   }
 
-  async function syncAiEmotion(conversation: ChatMessage[]) {
-    if (conversation.length === 0) return;
-    try {
-      const res = await fetch(`${API_URL}/calls/emotion`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          elder_name: elderName,
-          messages: conversation,
-        }),
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        mood: number;
-        emotion: EmotionTag;
-        note: string;
-      };
-      setLiveMood(data.mood);
-      setLiveEmotion(data.emotion);
-      if (data.note) setLiveNote(data.note);
-    } catch {
-      // Keep client heuristic reaction seamlessly if emotion call fails
-    }
-  }
-
   async function sendToSaathiLegacy(nextMessages: ChatMessage[], localHour: number, localTimeLabel: string) {
     const response = await fetch(`${API_URL}/chat`, {
       method: "POST",
@@ -603,12 +585,8 @@ export default function Home() {
     setMessages(withReply);
     if (data.safety_alert?.triggered) {
       setLiveSafetyAlert(data.safety_alert as LiveSafetyAlert);
-      setLiveMood(1);
-      setLiveEmotion("pain");
-      setLiveNote("Urgent care alert triggered.");
     }
     if (data.should_end_call) {
-      setLiveNote("Saying goodbye & saving call notes...");
       void saveCallData(withReply, { stopPlayback: false });
     }
     setLoading(false);
@@ -624,9 +602,6 @@ export default function Home() {
     setLoading(true);
     setError(null);
 
-    if (nextMessages.length > 0) {
-      void syncAiEmotion(nextMessages);
-    }
     if (callStartedAtRef.current === null) {
       callStartedAtRef.current = Date.now();
     }
@@ -707,9 +682,6 @@ export default function Home() {
             const safetyAlert = evt.safety_alert as LiveSafetyAlert | null | undefined;
             if (safetyAlert?.triggered) {
               setLiveSafetyAlert(safetyAlert);
-              setLiveMood(1);
-              setLiveEmotion("pain");
-              setLiveNote("Urgent care alert triggered.");
             }
             if (evt.should_end_call) {
               shouldEndAfterDone = true;
@@ -777,7 +749,6 @@ export default function Home() {
         setMessages(finalMessages);
       }
       if (shouldEndAfterDone && finalReply) {
-        setLiveNote("Saying goodbye & saving call notes...");
         void saveCallData(finalMessages, { stopPlayback: false });
       }
       if (finalReply && voiceEnabledRef.current && queuedAudioClips === 0) {
@@ -835,11 +806,6 @@ export default function Home() {
         return;
       }
 
-      const instant = inferLiveMoodFromMessage(transcript, liveMood);
-      setLiveMood(instant.mood);
-      setLiveEmotion(instant.emotion);
-      setLiveNote(instant.note);
-
       const updated: ChatMessage[] = [
         ...messages,
         { role: "user", content: transcript },
@@ -873,7 +839,6 @@ export default function Home() {
     stopAudio({ abortStream: true });
     primeAudioElement();
     setError(null);
-    setLiveNote(`Listening closely to ${elderName}...`);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
@@ -946,12 +911,6 @@ export default function Home() {
       }
       savedMessageCountRef.current = targetMessages.length;
       setCallResult(data);
-      if (typeof data?.extraction?.mood === "number") {
-        setLiveMood(data.extraction.mood);
-      }
-      if (data?.extraction?.mood_reason) {
-        setLiveNote(data.extraction.mood_reason);
-      }
       window.requestAnimationFrame(() => {
         callResultRef.current?.scrollIntoView({
           behavior: "smooth",
@@ -980,9 +939,6 @@ export default function Home() {
     setMessages([]);
     setCallResult(null);
     setLiveSafetyAlert(null);
-    setLiveMood(4);
-    setLiveEmotion("content");
-    setLiveNote(`Saying hello to ${elderName}...`);
     void sendToSaathi([]);
   }
 
@@ -996,10 +952,47 @@ export default function Home() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     }).catch(() => undefined);
-    if (targetJob.reminder_instruction) {
-      setLiveNote(`Reminder check: ${targetJob.reminder_instruction}`);
-    }
     handleStartCall();
+  }
+
+  async function handleClaimPairingCode(e: FormEvent) {
+    e.preventDefault();
+    const digits = pairCodeInput.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setPairingError("Enter the 6-digit code shared by your family.");
+      return;
+    }
+    setPairingBusy(true);
+    setPairingError(null);
+    try {
+      const res = await fetch(`${API_URL}/pairing/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: digits,
+          device_role: "elder",
+          device_label: "Elder Phone",
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Invalid or expired pairing code");
+      }
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, body.device_token);
+        window.localStorage.setItem(STORAGE_ROLE_KEY, "elder");
+        window.localStorage.setItem(STORAGE_ELDER_KEY, body.elder_name);
+        window.localStorage.setItem(STORAGE_PAIRED_LABEL_KEY, body.device_label || "Elder Phone");
+      }
+      setDeviceToken(body.device_token);
+      setPairedLocked(true);
+      setElderName(body.elder_name);
+      setPairCodeInput("");
+    } catch (err) {
+      setPairingError(err instanceof Error ? err.message : "Could not connect phone");
+    } finally {
+      setPairingBusy(false);
+    }
   }
 
   async function handleDismissIncomingCall() {
@@ -1045,13 +1038,6 @@ export default function Home() {
 
   function handleInputChange(val: string) {
     setInput(val);
-    if (val.trim().length >= 5) {
-      const preview = inferLiveMoodFromMessage(val, liveMood);
-      if (preview.emotion !== "calm") {
-        setLiveMood(preview.mood);
-        setLiveEmotion(preview.emotion);
-      }
-    }
   }
 
   function handleSubmit(e: FormEvent) {
@@ -1059,11 +1045,6 @@ export default function Home() {
     primeAudioElement();
     const trimmed = input.trim();
     if (!trimmed || loading || transcribing) return;
-
-    const instant = inferLiveMoodFromMessage(trimmed, liveMood);
-    setLiveMood(instant.mood);
-    setLiveEmotion(instant.emotion);
-    setLiveNote(instant.note);
 
     const updated: ChatMessage[] = [
       ...messages,
@@ -1094,7 +1075,7 @@ export default function Home() {
       : null;
 
   useEffect(() => {
-    if (!elderName || messages.length > 0 || loading || completing || consentMissing) {
+    if (!pairedLocked || !elderName || messages.length > 0 || loading || completing || consentMissing) {
       return;
     }
     let cancelled = false;
@@ -1133,7 +1114,7 @@ export default function Home() {
       cancelled = true;
       window.clearInterval(timerId);
     };
-  }, [elderName, deviceToken, messages.length, loading, completing, consentMissing]);
+  }, [pairedLocked, elderName, deviceToken, messages.length, loading, completing, consentMissing]);
 
   const liveStatusText = recording
     ? `Listening to ${elderName}...`
@@ -1158,6 +1139,69 @@ export default function Home() {
             ? { title: "Evening Focus", subtitle: "Chai & afternoon check" }
             : { title: "Night Focus", subtitle: "Dinner & whole-day chat" };
 
+  if (pairingChecked && !pairedLocked) {
+    return (
+      <div className="min-h-screen bg-[#EAECF2] px-3 py-6 text-slate-900 sm:px-6">
+        <main className="mx-auto flex max-w-lg flex-col rounded-[32px] bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#7C3AED] p-6 text-white shadow-[0_28px_70px_rgba(30,27,75,0.22)] sm:p-8">
+          <SaathiBrandMark
+            surface="violet"
+            asHeading
+            titleSuffix="Elder Connect"
+            subtitle="प्यार से बात · Enter 6-digit family pairing code"
+          />
+
+          <div className="mt-6 rounded-[26px] bg-white p-6 text-slate-900 shadow-lg">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+              First-Time Setup
+            </p>
+            <h2 className="mt-1 font-serif text-2xl font-medium text-slate-950">
+              Connect to Your Family
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              Enter the 6-digit pairing code from your family member&apos;s Saathi Dashboard. Once connected, this phone stays connected automatically.
+            </p>
+
+            <form onSubmit={handleClaimPairingCode} className="mt-4 space-y-3">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={7}
+                autoFocus
+                value={pairCodeInput}
+                onChange={(e) => {
+                  setPairCodeInput(e.target.value);
+                  if (pairingError) setPairingError(null);
+                }}
+                placeholder="Enter 6-digit code"
+                className="w-full rounded-2xl border border-amber-300 bg-[#FFFDF8] px-4 py-3 text-center font-mono text-2xl font-bold tracking-[0.28em] text-slate-950 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:border-amber-500 focus:outline-none"
+              />
+              {pairingError && (
+                <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {pairingError}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={pairingBusy || pairCodeInput.replace(/\D/g, "").length !== 6}
+                className="w-full rounded-full bg-zinc-900 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {pairingBusy ? "Connecting..." : "Connect Elder Phone →"}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => router.push("/?switch=1")}
+              className="mt-4 w-full text-center text-xs font-semibold text-[#473DE0] hover:underline"
+            >
+              Are you a family member? Go to Family Setup →
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#EAECF2] px-3 py-4 text-slate-900 sm:px-6 sm:py-6">
       <main className="mx-auto flex max-w-6xl flex-col rounded-[32px] bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#D8D0FF] p-4 shadow-[0_28px_70px_rgba(30,27,75,0.22)] sm:p-6">
@@ -1168,7 +1212,7 @@ export default function Home() {
               surface="violet"
               asHeading
               titleSuffix="Voice Companion"
-              subtitle="AI Companion · प्यार से बात · Summarized privately for family care"
+              subtitle="AI Companion · प्यार से बात · Always here to listen"
             />
           </div>
 
@@ -1216,27 +1260,27 @@ export default function Home() {
                 </div>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 py-0.5 pl-1 pr-2.5 text-[11px] font-semibold capitalize text-slate-900 shadow-xs">
-                <NoorMoodEmoji mood={liveMood} sizeClass="h-5 w-5" />
-                {liveEmotion} · {liveMood}/5
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-emerald-800 shadow-xs">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                Connected
               </span>
             </div>
 
-            {/* Large Interactive Noor Companion (exact character untouched) */}
+            {/* Large Interactive Noor Companion (warm presence only, no mood scoring) */}
             <div className="my-1.5 flex flex-col items-center py-1 lg:my-2 lg:py-2">
               <SaathiCompanion
-                mood={liveMood}
-                emotion={liveEmotion}
-                emotionNote={liveNote}
+                mood={4}
+                emotion="content"
+                emotionNote=""
                 state={companionState}
                 elderName={elderName}
                 sizeClass="h-36 w-36 sm:h-48 sm:w-48 lg:h-60 lg:w-60"
-                showBadge
+                showBadge={false}
               />
             </div>
 
             {/* Time-of-Day & Routine Tiles */}
-            <div className="mb-3 grid w-full grid-cols-2 gap-2.5">
+            <div className="grid w-full grid-cols-2 gap-2.5">
               <div className="rounded-2xl border border-white/20 bg-white/15 px-3 py-2.5 text-left backdrop-blur-xs">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-100">
                   {timeFocusMeta.title}
@@ -1254,47 +1298,6 @@ export default function Home() {
                     ? activeProfile.medicines.join(", ")
                     : "Gentle med check"}
                 </p>
-              </div>
-            </div>
-
-            {/* Emotion Meter Bar */}
-            <div className="w-full rounded-2xl bg-white/90 px-4 py-2.5 text-slate-700 shadow-xs">
-              <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
-                <span>Emotional resonance</span>
-                <div className="flex items-center gap-1.5">
-                  {[
-                    { m: 1, title: "Care & Support" },
-                    { m: 2, title: "Gentle Comfort" },
-                    { m: 3, title: "Steady" },
-                    { m: 4, title: "Doing Well" },
-                    { m: 5, title: "Cheerful" },
-                  ].map((dot) => (
-                    <button
-                      key={dot.m}
-                      type="button"
-                      title={dot.title}
-                      onClick={() => {
-                        setLiveMood(dot.m);
-                        setLiveEmotion(
-                          dot.m === 5
-                            ? "joyful"
-                            : dot.m === 4
-                              ? "content"
-                              : dot.m === 3
-                                ? "calm"
-                                : dot.m === 2
-                                  ? "lonely"
-                                  : "pain",
-                        );
-                      }}
-                      className={`h-2.5 rounded-full transition-all ${
-                        liveMood === dot.m
-                          ? "w-6 bg-[#0B0B0D]"
-                          : "w-2.5 bg-slate-300 hover:bg-slate-400"
-                      }`}
-                    />
-                  ))}
-                </div>
               </div>
             </div>
           </aside>
@@ -1413,7 +1416,7 @@ export default function Home() {
               </div>
             </div>
 
-            {/* Live Safety Emergency Banner */}
+            {/* Live Safety Help Banner (warm elder phrasing, no internal trigger details) */}
             {liveSafetyAlert?.triggered && (
               <div
                 role="alert"
@@ -1421,12 +1424,10 @@ export default function Home() {
               >
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-rose-900">
-                    {liveSafetyAlert.family_notified
-                      ? "Urgent safety alert sent to family dashboard"
-                      : "Urgent safety trigger detected"}
+                    Need immediate help?
                   </p>
-                  <p className="truncate text-[11px] text-rose-700">
-                    {liveSafetyAlert.message}
+                  <p className="text-[11px] text-rose-700">
+                    Please rest comfortably — tap Call 112 if you need emergency assistance.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1455,15 +1456,13 @@ export default function Home() {
               {messages.length === 0 ? (
                 <div className="mx-auto flex h-full max-w-sm flex-col items-center justify-center text-center">
                   <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-[11px] font-semibold text-violet-800">
-                    AI Companion · Private Family Summary
+                    Saathi · प्यार से बात
                   </span>
                   <h2 className="font-serif text-2xl font-medium text-slate-900">
-                    Ready to talk with {elderName}
+                    Namaste {elderName}
                   </h2>
                   <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                    Noor is an AI check-in companion who greets {elderName} openly
-                    as an AI, saves a gentle wellness summary for family care, and
-                    alerts family immediately if an urgent health issue comes up.
+                    Tap below anytime you feel like talking with Noor in Hindi, Hinglish, or English.
                   </p>
 
                   {consentMissing ? (
@@ -1616,106 +1615,41 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Warm Editorial Post-Call Summary Card */}
+        {/* Warm Elder-Only Call Completion Card (no clinical/mood insights exposed) */}
         {callResult && (
           <section
             ref={callResultRef}
-            className="mt-4 rounded-[26px] border border-emerald-200/80 bg-white p-5 shadow-sm"
+            className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-[26px] border border-emerald-200/80 bg-white p-5 shadow-sm"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3">
-              <div>
-                <h2 className="font-serif text-lg font-medium text-slate-900">
-                  Saved Notes for {elderName}&apos;s Family
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {callResult.saved_to_db
-                    ? "Synced to Family Dashboard"
-                    : "Extracted locally (stateless)"}
-                </p>
-              </div>
-              <Link
-                href="/dashboard"
-                className="rounded-full bg-[#0B0B0D] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800"
-              >
-                Open Dashboard →
-              </Link>
-            </div>
-
-            <p className="mt-3 text-sm leading-relaxed text-slate-800">
-              {callResult.extraction.summary}
-            </p>
-
-            {callResult.extraction.mood_reason && (
-              <p className="mt-2 rounded-xl bg-[#FAF9F5] p-3 text-xs text-slate-700">
-                <strong className="text-slate-900">Mood read:</strong>{" "}
-                {callResult.extraction.mood_reason}
+            <div>
+              <h2 className="font-serif text-lg font-medium text-slate-900">
+                Shukriya {elderName} · आज की बात पूरी हुई
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Thank you for chatting with Noor today. Wishing you a calm and healthy rest of the day!
               </p>
-            )}
-
-            <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-              <div className="flex items-center gap-2 rounded-xl bg-[#F7F8FA] p-2.5">
-                <NoorMoodEmoji
-                  mood={callResult.extraction.mood}
-                  sizeClass="h-8 w-8"
-                />
-                <div>
-                  <span className="text-slate-500">Mood</span>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {callResult.extraction.mood ?? "—"} / 5
-                  </p>
-                </div>
-              </div>
-              <div className="rounded-xl bg-[#F7F8FA] p-2.5">
-                <span className="text-slate-500">Medicines</span>
-                <p className="mt-0.5 font-semibold capitalize text-slate-900">
-                  {callResult.extraction.meds_taken}
-                </p>
-              </div>
-              <div className="rounded-xl bg-[#F7F8FA] p-2.5">
-                <span className="text-slate-500">Sleep</span>
-                <p className="mt-0.5 font-semibold capitalize text-slate-900">
-                  {callResult.extraction.sleep}
-                </p>
-              </div>
-              <div className="rounded-xl bg-[#F7F8FA] p-2.5">
-                <span className="text-slate-500">Meals</span>
-                <p className="mt-0.5 font-semibold capitalize text-slate-900">
-                  {callResult.extraction.meals}
-                </p>
-              </div>
             </div>
-
-            {Object.entries(callResult.extraction.evidence_quotes).some(
-              ([, quote]) => Boolean(quote),
-            ) && (
-              <div className="mt-3 border-t border-stone-100 pt-2.5 text-xs text-slate-600">
-                <strong className="text-slate-800">In {elderName}&apos;s words:</strong>{" "}
-                {Object.entries(callResult.extraction.evidence_quotes)
-                  .filter(([, quote]) => Boolean(quote))
-                  .map(([k, quote]) => `${k}: "${quote}"`)
-                  .join(" · ")}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={handleStartCall}
+              className="rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800"
+            >
+              Talk Again →
+            </button>
           </section>
         )}
 
-        {/* Quiet Bottom Utility Taskbar for Elder Screen */}
+        {/* Quiet Bottom Utility Taskbar for Elder Screen (PIN-gated Family switch) */}
         <nav
           aria-label="Elder utility taskbar"
           className={`mt-5 grid gap-2 rounded-2xl bg-white/95 p-2 shadow-lg backdrop-blur-xs ${
-            pairedLocked
-              ? messages.length > 0
-                ? "grid-cols-3"
-                : "grid-cols-2"
-              : messages.length > 0
-                ? "grid-cols-2 sm:grid-cols-4"
-                : "grid-cols-3"
+            messages.length > 0 ? "grid-cols-3" : "grid-cols-2"
           }`}
         >
           {messages.length > 0 &&
             (callResult && savedMessageCountRef.current >= messages.length ? (
               <span className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200">
-                ✓ Call Saved
+                ✓ Done
               </span>
             ) : (
               <button
@@ -1724,7 +1658,7 @@ export default function Home() {
                 disabled={busy || recording}
                 className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0B0B0D] px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
               >
-                {completing ? "Saving..." : "End & Save Call"}
+                {completing ? "Saving..." : "End Call"}
               </button>
             ))}
           <button
@@ -1736,54 +1670,30 @@ export default function Home() {
             <span>↺</span>
             <span>Restart</span>
           </button>
-          {pairedLocked ? (
-            confirmUnpair ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (typeof window !== "undefined") {
-                    window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
-                    window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
-                    window.localStorage.removeItem(STORAGE_ROLE_KEY);
-                  }
-                  setDeviceToken(null);
-                  setPairedLocked(false);
-                  setConfirmUnpair(false);
-                  router.push("/?switch=1");
-                }}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-100 px-3 py-2.5 text-xs font-bold text-rose-800 transition hover:bg-rose-200"
-              >
-                Tap to Confirm Unpair
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmUnpair(true)}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
-              >
-                <span>🔗</span>
-                <span>Paired · Switch?</span>
-              </button>
-            )
-          ) : (
-            <>
-              <Link
-                href={`/dashboard?elder=${encodeURIComponent(elderName)}`}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2.5 text-xs font-semibold text-[#473DE0] transition hover:bg-violet-100"
-              >
-                <span>Dashboard</span>
-              </Link>
-              <Link
-                href="/?switch=1"
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-200"
-              >
-                <span>⇄</span>
-                <span>Switch Role</span>
-              </Link>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowFamilyPinModal(true)}
+            className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2.5 text-xs font-semibold text-[#473DE0] transition hover:bg-violet-100"
+          >
+            <span>🔒</span>
+            <span>Family PIN</span>
+          </button>
         </nav>
       </main>
+
+      {showFamilyPinModal && (
+        <FamilyPinModal
+          elderName={elderName}
+          title="Family Access PIN"
+          subtitle={`Enter the 4–6 digit PIN set by family for ${elderName} to open the Family Dashboard.`}
+          confirmLabel="Open Family Dashboard →"
+          onVerified={() => {
+            setShowFamilyPinModal(false);
+            router.push(`/dashboard?elder=${encodeURIComponent(elderName)}`);
+          }}
+          onCancel={() => setShowFamilyPinModal(false)}
+        />
+      )}
     </div>
   );
 }
