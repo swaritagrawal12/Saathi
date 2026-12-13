@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from functools import lru_cache
 import io
 import time
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-import av
 from google import genai
 from google.genai import types
-import numpy as np
+
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.config import Settings
 from app.speech.transliterate import devanagari_to_hinglish
@@ -98,12 +101,15 @@ class GeminiSTTClient:
         return STTResult(text=text, model=self._model, latency_ms=latency_ms)
 
 
-def decode_audio_to_16k_mono(audio_bytes: bytes) -> np.ndarray:
+def decode_audio_to_16k_mono(audio_bytes: bytes) -> "np.ndarray":
     """Decode browser/container audio bytes into a 16 kHz mono float32 waveform.
 
     Decoding explicitly with PyAV avoids faster-whisper's `metadata_errors="ignore"`
     kwarg incompatibility with newer PyAV (>=16) releases.
     """
+    import av
+    import numpy as np
+
     resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
     chunks: list[np.ndarray] = []
     with av.open(io.BytesIO(audio_bytes), mode="r") as container:

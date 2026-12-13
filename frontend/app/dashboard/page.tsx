@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { NoorMoodEmoji, SaathiCompanion } from "../../components/SaathiCompanion";
+import { SaathiBrandMark } from "../../components/SaathiBrandMark";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -114,6 +115,29 @@ type DashboardData = {
   needs: DashboardNeed[];
   reminders: DashboardReminder[];
   baselines?: DashboardBaseline[];
+};
+
+type ScheduledCallJob = {
+  id: string;
+  elder_id: string;
+  elder_name: string;
+  schedule_date_ist: string;
+  scheduled_for: string;
+  kind: string;
+  channel: string;
+  status: string;
+  attempt_count: number;
+  reminder_instruction?: string | null;
+  dispatched_at?: string | null;
+  completed_at?: string | null;
+};
+
+type SchedulerSnapshot = {
+  scheduler_enabled: boolean;
+  channel_mode: string;
+  poll_seconds: number;
+  grace_minutes: number;
+  jobs: ScheduledCallJob[];
 };
 
 type ActivityRollupItem = DailyActivity & {
@@ -768,11 +792,27 @@ export default function DashboardPage() {
   const [alertEmailInput, setAlertEmailInput] = useState("");
   const [savingAlertEmail, setSavingAlertEmail] = useState(false);
   const [emailTestNotice, setEmailTestNotice] = useState<string | null>(null);
-  const [showElderPreview, setShowElderPreview] = useState(false);
-  const [previewDevice, setPreviewDevice] = useState<"mobile" | "desktop">("mobile");
+  const [showCareDockSheet, setShowCareDockSheet] = useState(false);
+  const [showMobileTopBar, setShowMobileTopBar] = useState(false);
   const [clientNowMs, setClientNowMs] = useState<number | null>(null);
+  const [schedulerState, setSchedulerState] = useState<SchedulerSnapshot | null>(null);
+  const [runningTick, setRunningTick] = useState(false);
+  const [triggeringRing, setTriggeringRing] = useState(false);
+  const [schedulerNotice, setSchedulerNotice] = useState<string | null>(null);
 
   const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const heroPullStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!showMobileTopBar) return;
+    function handleScroll() {
+      if (window.scrollY > 40) {
+        setShowMobileTopBar(false);
+      }
+    }
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, [showMobileTopBar]);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
@@ -813,17 +853,25 @@ export default function DashboardPage() {
 
     async function loadDashboard() {
       try {
-        const response = await fetch(
-          `${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`,
-        );
+        const [response, schedRes] = await Promise.all([
+          fetch(`${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`),
+          fetch(`${API_URL}/scheduler/jobs?elder_name=${encodeURIComponent(elderName)}&limit=6`).catch(
+            () => null,
+          ),
+        ]);
         const body = await response.json();
         if (!response.ok) {
           throw new Error(
             body.detail || `Failed to load dashboard (${response.status})`,
           );
         }
+        const schedBody =
+          schedRes && schedRes.ok
+            ? ((await schedRes.json()) as SchedulerSnapshot)
+            : null;
         if (!cancelled) {
           setData(body as DashboardData);
+          if (schedBody) setSchedulerState(schedBody);
           setError(null);
         }
       } catch (err) {
@@ -855,9 +903,12 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [dashRes, eldersRes] = await Promise.all([
+      const [dashRes, eldersRes, schedRes] = await Promise.all([
         fetch(`${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`),
         fetch(`${API_URL}/dashboard/elders`),
+        fetch(`${API_URL}/scheduler/jobs?elder_name=${encodeURIComponent(elderName)}&limit=6`).catch(
+          () => null,
+        ),
       ]);
       const dashBody = await dashRes.json();
       if (!dashRes.ok) {
@@ -869,10 +920,64 @@ export default function DashboardPage() {
       if (eldersRes.ok) {
         setElders((await eldersRes.json()) as ElderInfo[]);
       }
+      if (schedRes && schedRes.ok) {
+        setSchedulerState((await schedRes.json()) as SchedulerSnapshot);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleRunSchedulerTick() {
+    setRunningTick(true);
+    setSchedulerNotice(null);
+    try {
+      const res = await fetch(`${API_URL}/scheduler/tick`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Scheduler tick failed");
+      }
+      setSchedulerNotice(
+        `Tick ok: ${body.planned_count} planned, ${body.dispatched_count} ringing, ${body.missed_count} missed.`,
+      );
+      await refreshCurrent();
+    } catch (err) {
+      setSchedulerNotice(
+        err instanceof Error ? err.message : "Could not run scheduler tick",
+      );
+    } finally {
+      setRunningTick(false);
+    }
+  }
+
+  async function handleTriggerRingNow() {
+    setTriggeringRing(true);
+    setSchedulerNotice(null);
+    try {
+      const res = await fetch(`${API_URL}/scheduler/trigger-now`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          elder_name: elderName,
+          instruction: remInstruction.trim() || undefined,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Could not trigger incoming call");
+      }
+      setSchedulerNotice(
+        `Ringing ${elderName} via ${body.channel === "twilio" ? "phone + app" : "Elder App"}! Open /elder to Pick Up.`,
+      );
+      await refreshCurrent();
+    } catch (err) {
+      setSchedulerNotice(
+        err instanceof Error ? err.message : "Could not trigger ring",
+      );
+    } finally {
+      setTriggeringRing(false);
     }
   }
 
@@ -1562,7 +1667,9 @@ export default function DashboardPage() {
                       ? `Agli call mein "${topReminder.instruction}" cover karungi.`
                       : "Sab kuch steady chal raha hai!"
                 }`
-              : `Namaste ${primaryContactName}! Pehli check-in call shuru karein, main poori report yahan bana dungi.`;
+              : loading && !data
+                ? `Syncing ${elderName}'s care notes and 14-day personal baseline...`
+                : `Namaste ${primaryContactName}! Pehli check-in call shuru karein, main poori report yahan bana dungi.`;
 
   const spotlightContent =
     noorGuideTopic === "watch"
@@ -1609,12 +1716,20 @@ export default function DashboardPage() {
             };
 
   return (
-    <div className="min-h-screen bg-[#E4E6E9] pb-24 text-slate-900 md:p-4 lg:p-6">
+    <div className="min-h-screen bg-[#E4E6E9] pb-28 text-slate-900 md:p-4 lg:p-6">
       {/* Main Rounded Workspace Frame with Obsidian Sidebar (Design 2 + 3) */}
-      <div className="mx-auto flex max-w-[1360px] overflow-hidden bg-[#F7F8FA] shadow-[0_24px_60px_rgba(15,23,42,0.12)] md:rounded-[30px] md:border md:border-slate-200/80">
+      <div className="mx-auto flex max-w-[1360px] overflow-clip bg-[#F7F8FA] shadow-[0_24px_60px_rgba(15,23,42,0.12)] md:rounded-[30px] md:border md:border-slate-200/80">
         {/* Bold Obsidian Left Navigation & Profile Sidebar */}
-        <aside className="hidden w-64 shrink-0 flex-col justify-between bg-[#0B0B0D] px-5 py-6 text-white md:flex">
+        <aside className="hidden w-64 shrink-0 bg-[#0B0B0D] px-5 py-6 text-white md:block">
+          <div className="flex flex-col justify-between md:sticky md:top-6 md:max-h-[calc(100vh-3rem)] md:overflow-y-auto">
           <div>
+            <div className="mb-5 px-1">
+              <SaathiBrandMark
+                surface="dark"
+                subtitle="प्यार और देखभाल · Daily Care"
+              />
+            </div>
+
             {/* Active Elder Profile Section in Sidebar */}
             <div className="rounded-2xl border border-white/10 bg-white/5 p-3.5">
               <div className="flex items-start justify-between gap-2">
@@ -1778,17 +1893,17 @@ export default function DashboardPage() {
                 );
               })}
               <Link
-                href={`/?elder=${encodeURIComponent(elderName)}`}
+                href={`/elder?elder=${encodeURIComponent(elderName)}`}
                 className="flex w-full items-center justify-between pt-1 text-left text-violet-300 transition hover:text-white"
               >
                 <span>Elder Screen</span>
                 <span className="text-[11px]">↗</span>
               </Link>
               <Link
-                href="/benchmark"
-                className="block w-full pt-1 text-left text-neutral-400 transition hover:text-neutral-100"
+                href="/?switch=1"
+                className="block w-full pt-1 text-left text-amber-300/90 transition hover:text-amber-200"
               >
-                STT Benchmark
+                Switch Role ⇄
               </Link>
             </nav>
 
@@ -1842,7 +1957,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Bottom Sidebar Actions */}
-          <div className="flex items-center gap-2 border-t border-white/10 pt-4">
+          <div className="mt-6 flex items-center gap-2 border-t border-white/10 pt-4">
             <button
               type="button"
               onClick={() => setShowAddElder(true)}
@@ -1859,15 +1974,103 @@ export default function DashboardPage() {
               {loading ? "Syncing..." : "↻ Sync"}
             </button>
           </div>
+          </div>
         </aside>
 
         {/* Main Vivid Bento Workspace (Option 1: Nixtio Peeking Hero + Overlapping Cards) */}
         <div className="min-w-0 flex-1 bg-[#F5F4FB]">
           {/* Vivid Electric-Violet Noor Peeking Hero */}
-          <section className="relative overflow-hidden bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#9486FF] px-4 pb-14 pt-5 text-white sm:px-7 sm:pt-6">
-            {/* Top Bar inside Hero */}
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 md:hidden">
+          <section
+            onTouchStart={(e) => {
+              if (window.scrollY <= 4 && e.touches.length === 1) {
+                heroPullStartYRef.current = e.touches[0].clientY;
+              } else {
+                heroPullStartYRef.current = null;
+              }
+            }}
+            onTouchMove={(e) => {
+              const startY = heroPullStartYRef.current;
+              if (startY === null || e.touches.length !== 1) return;
+              const dy = e.touches[0].clientY - startY;
+              if (window.scrollY <= 4 && dy >= 56 && !showMobileTopBar) {
+                setShowMobileTopBar(true);
+                heroPullStartYRef.current = null;
+              } else if (dy <= -40 && showMobileTopBar) {
+                setShowMobileTopBar(false);
+                heroPullStartYRef.current = null;
+              }
+            }}
+            onTouchEnd={() => {
+              heroPullStartYRef.current = null;
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && window.scrollY <= 4) {
+                heroPullStartYRef.current = e.clientY;
+              }
+            }}
+            onPointerMove={(e) => {
+              if (e.pointerType !== "mouse") return;
+              const startY = heroPullStartYRef.current;
+              if (startY === null) return;
+              const dy = e.clientY - startY;
+              if (dy >= 56 && !showMobileTopBar) {
+                setShowMobileTopBar(true);
+                heroPullStartYRef.current = null;
+              } else if (dy <= -40 && showMobileTopBar) {
+                setShowMobileTopBar(false);
+                heroPullStartYRef.current = null;
+              }
+            }}
+            onPointerUp={() => {
+              heroPullStartYRef.current = null;
+            }}
+            className="relative overflow-hidden bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#9486FF] px-4 pb-14 pt-2 text-white sm:px-7 sm:pt-6"
+          >
+            {/* Discrete Mobile Pull Handle Pill */}
+            <div className="mb-2 flex justify-center md:hidden">
+              <button
+                type="button"
+                onClick={() => setShowMobileTopBar((prev) => !prev)}
+                aria-label={
+                  showMobileTopBar
+                    ? "Hide elder & quick action controls"
+                    : "Pull down or tap to show elder & quick action controls"
+                }
+                aria-expanded={showMobileTopBar}
+                className="flex flex-col items-center gap-1 rounded-full px-4 py-1 text-indigo-100/75 transition hover:text-white"
+              >
+                <span className="h-1 w-9 rounded-full bg-white/40" />
+                {!showMobileTopBar && (
+                  <span className="text-[9px] font-medium tracking-wide text-indigo-100/70">
+                    Pull down for controls
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Mobile Top Controls: Hidden by default, revealed only on purposeful slide-down */}
+            <div
+              className={`overflow-hidden transition-all duration-300 ease-out md:hidden ${
+                showMobileTopBar
+                  ? "mb-4 max-h-48 opacity-100"
+                  : "pointer-events-none max-h-0 opacity-0"
+              }`}
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <SaathiBrandMark
+                  surface="violet"
+                  size="sm"
+                  subtitle="प्यार और देखभाल · Family Care"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMobileTopBar(false)}
+                  className="shrink-0 rounded-full bg-white/15 px-2.5 py-1 text-[10px] font-semibold text-white"
+                >
+                  Hide ⌃
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   aria-label="Elder profile"
                   value={elderName}
@@ -1876,6 +2079,7 @@ export default function DashboardPage() {
                     setLoading(true);
                     setError(null);
                     setExpandedMoodIds({});
+                    setShowMobileTopBar(false);
                   }}
                   className="rounded-full border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-xs"
                 >
@@ -1887,14 +2091,39 @@ export default function DashboardPage() {
                 </select>
                 <button
                   type="button"
-                  onClick={() => setShowAddElder(true)}
+                  onClick={() => {
+                    setShowMobileTopBar(false);
+                    setShowAddElder(true);
+                  }}
                   className="rounded-full border border-white/25 bg-white/15 px-3 py-2 text-xs font-semibold text-white"
                 >
                   + Add
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileTopBar(false);
+                    openDirectCallModal();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-xs"
+                >
+                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  Call {data?.elder?.name ?? elderName}
+                </button>
+                <Link
+                  href={`/elder?elder=${encodeURIComponent(elderName)}`}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0D] px-3.5 py-2 text-xs font-semibold text-white shadow-sm"
+                >
+                  Start AI Check-in
+                </Link>
               </div>
+            </div>
 
-              <div className="hidden items-center gap-2 md:flex">
+            {/* Desktop Top Bar inside Hero (untouched) */}
+            <div className="mb-5 hidden flex-wrap items-center justify-between gap-3 md:flex">
+              <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
                   Noor Live Care Guide · {data?.elder?.preferred_language ?? "Hinglish"} ·{" "}
                   {data?.elder?.call_time ?? "10:00"}
@@ -1909,14 +2138,6 @@ export default function DashboardPage() {
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowElderPreview(true)}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/25"
-                >
-                  Preview Elder UI
-                </button>
-
-                <button
-                  type="button"
                   onClick={openDirectCallModal}
                   className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-xs font-semibold text-white backdrop-blur-xs transition hover:bg-white/30"
                 >
@@ -1927,7 +2148,7 @@ export default function DashboardPage() {
                 </button>
 
                 <Link
-                  href={`/?elder=${encodeURIComponent(elderName)}`}
+                  href={`/elder?elder=${encodeURIComponent(elderName)}`}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0B0D] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-neutral-800"
                 >
                   Start AI Check-in
@@ -2605,7 +2826,7 @@ export default function DashboardPage() {
           {/* Bottom Section: Action Queue (Design 2 Pill Filter & Color Cards) + Reminder Call Scheduler */}
           <div className="grid gap-4 lg:grid-cols-12">
             {/* Left 7 Cols: Weekly Emergencies + Needs/Reminders/Calls/Memories */}
-            <div className="space-y-4 lg:col-span-7">
+            <div className="min-w-0 space-y-4 lg:col-span-7">
               {/* Red Flags & Weekly Emergencies + Elder Notes */}
               {(openAlerts.length > 0 || weeklyTracker.elderFamilyReminders.length > 0) && (
                 <section className="rounded-[24px] border border-slate-200/80 bg-white p-5">
@@ -2855,7 +3076,7 @@ export default function DashboardPage() {
                                 {isScheduled ? (
                                   <>
                                     <Link
-                                      href={`/?elder=${encodeURIComponent(elderName)}`}
+                                      href={`/elder?elder=${encodeURIComponent(elderName)}`}
                                       className="rounded-full bg-[#0B0B0D] px-3 py-1 text-[11px] font-semibold text-white"
                                     >
                                       Call Now
@@ -2999,24 +3220,24 @@ export default function DashboardPage() {
             </div>
 
             {/* Right 5 Cols: Option A — Noor Live Script Studio */}
-            <div id="noor-script-studio" className="space-y-4 lg:col-span-5">
-              <section className="rounded-[24px] border border-[#DCD8F2] bg-white p-5 shadow-[0_12px_30px_rgba(30,27,75,0.06)]">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-serif text-lg font-medium text-slate-900">
+            <div id="noor-script-studio" className="min-w-0 space-y-4 lg:col-span-5">
+              <section className="overflow-hidden rounded-[24px] border border-[#DCD8F2] bg-white p-4 shadow-[0_12px_30px_rgba(30,27,75,0.06)] sm:p-5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="font-serif text-base font-medium text-slate-900 sm:text-lg">
                       Noor Script &amp; Reminder Studio
                     </h2>
-                    <p className="text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-slate-500">
                       Queue gentle instructions for {elderName}&apos;s next call
                     </p>
                   </div>
-                  <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
+                  <span className="shrink-0 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
                     {scheduledRemindersCount} queued
                   </span>
                 </div>
 
                 {/* Live Noor Speech Preview */}
-                <div className="mt-3.5 flex items-start gap-3 rounded-2xl bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#7C6FFF] p-3.5 text-white shadow-xs">
+                <div className="mt-3 flex items-start gap-2.5 rounded-2xl bg-gradient-to-br from-[#4338CA] via-[#5B4EF5] to-[#7C6FFF] p-3 text-white shadow-xs sm:gap-3 sm:p-3.5">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-white bg-[#FEF08A] text-xs font-extrabold text-indigo-950">
                     N
                   </div>
@@ -3041,12 +3262,12 @@ export default function DashboardPage() {
                 </div>
 
                 <form onSubmit={handleCreateReminder} className="mt-4 space-y-3.5">
-                  {/* Step 1: Visual Topic Pills */}
+                  {/* Step 1: Visual Topic Pills (single horizontal rail on mobile, wrap on desktop) */}
                   <div>
                     <p className="mb-1.5 text-[11px] font-bold text-slate-600">
                       1. Choose Topic
                     </p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex w-full max-w-full gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
                       {(
                         [
                           "medicine",
@@ -3063,7 +3284,7 @@ export default function DashboardPage() {
                             key={cat}
                             type="button"
                             onClick={() => setRemCategory(cat)}
-                            className={`rounded-full px-3 py-1.5 text-[11px] font-semibold transition ${
+                            className={`shrink-0 rounded-full px-3 py-2 text-xs font-semibold transition sm:py-1.5 sm:text-[11px] ${
                               active
                                 ? "bg-[#5B4EF5] text-white shadow-2xs"
                                 : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
@@ -3078,7 +3299,7 @@ export default function DashboardPage() {
 
                   {/* Quick 1-Tap Presets + Instruction Input */}
                   <div>
-                    <div className="mb-1.5 flex flex-wrap gap-1.5">
+                    <div className="mb-2 flex w-full max-w-full gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
                       {QUICK_REMINDER_PRESETS.map((preset) => (
                         <button
                           key={preset.label}
@@ -3087,7 +3308,7 @@ export default function DashboardPage() {
                             setRemCategory(preset.category);
                             setRemInstruction(preset.text);
                           }}
-                          className="rounded-full border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-0.5 text-[11px] font-medium text-indigo-900 transition hover:bg-indigo-100"
+                          className="shrink-0 rounded-full border border-indigo-200/80 bg-indigo-50/70 px-3 py-1.5 text-[11px] font-medium text-indigo-900 transition hover:bg-indigo-100 sm:px-2.5 sm:py-0.5"
                         >
                           + {preset.label}
                         </button>
@@ -3099,17 +3320,17 @@ export default function DashboardPage() {
                       value={remInstruction}
                       onChange={(e) => setRemInstruction(e.target.value)}
                       placeholder={`Tell Noor what to remind ${elderName} (e.g. evening Vitamin D after meals)...`}
-                      className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#5B4EF5] focus:bg-white focus:outline-none"
+                      className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-base text-slate-800 focus:border-[#5B4EF5] focus:bg-white focus:outline-none sm:text-xs"
                       required
                     />
                   </div>
 
-                  {/* Step 2: Quick Timing Chips & Recurrence Segment */}
-                  <div className="space-y-2">
+                  {/* Step 2: 2x2 Touch Timing Grid on Mobile + Recurrence Segment */}
+                  <div className="space-y-2.5">
                     <p className="text-[11px] font-bold text-slate-600">
                       2. When should Noor remind?
                     </p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                       {(
                         [
                           ["next", "Next Call"],
@@ -3140,7 +3361,7 @@ export default function DashboardPage() {
                               setRemAt(`${y}-${m}-${d}T10:00`);
                             }
                           }}
-                          className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                          className={`rounded-xl px-3 py-2 text-xs font-semibold transition sm:rounded-full sm:py-1 sm:text-[11px] ${
                             remTimeSlot === slot
                               ? "bg-[#0B0B0D] text-white"
                               : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -3157,7 +3378,7 @@ export default function DashboardPage() {
                         aria-label="Reminder call date and time"
                         value={remAt}
                         onChange={(e) => setRemAt(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-[#5B4EF5] focus:outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-base text-slate-800 focus:border-[#5B4EF5] focus:outline-none sm:py-2 sm:text-xs"
                       />
                     )}
 
@@ -3172,7 +3393,7 @@ export default function DashboardPage() {
                           key={mode}
                           type="button"
                           onClick={() => setRemRecurrence(mode)}
-                          className={`rounded-full py-1.5 transition ${
+                          className={`rounded-full py-2 transition sm:py-1.5 ${
                             remRecurrence === mode
                               ? "bg-white text-slate-950 shadow-2xs"
                               : "text-slate-500 hover:text-slate-800"
@@ -3187,7 +3408,7 @@ export default function DashboardPage() {
                   <button
                     type="submit"
                     disabled={savingReminder || !remInstruction.trim()}
-                    className="w-full rounded-full bg-[#0B0B0D] py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                    className="w-full rounded-full bg-[#0B0B0D] py-3 text-sm font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50 sm:py-2.5 sm:text-xs"
                   >
                     {savingReminder
                       ? "Queueing..."
@@ -3204,14 +3425,14 @@ export default function DashboardPage() {
                     {visibleReminders.slice(0, 3).map((rem) => (
                       <div
                         key={`preview-${rem.id}`}
-                        className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50/90 px-3 py-2.5 text-xs"
+                        className="flex items-start justify-between gap-2.5 rounded-2xl border border-slate-100 bg-slate-50/90 px-3 py-2.5 text-xs"
                       >
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-900">
+                        <div className="min-w-0 flex-1">
+                          <p className="line-clamp-2 font-semibold leading-snug text-slate-900">
                             {REMINDER_CATEGORY_META[rem.category]?.icon}{" "}
                             {rem.instruction}
                           </p>
-                          <p className="mt-0.5 text-[10px] text-slate-500">
+                          <p className="mt-1 text-[10px] text-slate-500">
                             {rem.recurrence === "daily" ? "Daily" : "One-time"} ·{" "}
                             {rem.remind_at
                               ? formatDateTime(rem.remind_at)
@@ -3223,7 +3444,7 @@ export default function DashboardPage() {
                           onClick={() =>
                             handleUpdateReminderStatus(rem.id, "completed")
                           }
-                          className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700 shadow-2xs hover:bg-emerald-50 hover:text-emerald-800"
+                          className="shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-2xs hover:bg-emerald-50 hover:text-emerald-800 sm:px-2.5 sm:py-1 sm:text-[10px]"
                         >
                           ✓ Done
                         </button>
@@ -3231,6 +3452,61 @@ export default function DashboardPage() {
                     ))}
                   </div>
                 )}
+
+                {/* Automated Outbound Call Scheduler Status & Controls */}
+                <div className="mt-4 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                        Automated Daily Scheduler
+                      </p>
+                      <p className="text-xs font-medium text-slate-800">
+                        Daily slot: <span className="font-bold">{data?.elder?.call_time ?? "10:00"} IST</span>{" "}
+                        · {schedulerState?.channel_mode === "twilio" ? "Phone (Twilio)" : "App Ring (+ Twilio ready)"}
+                      </p>
+                    </div>
+                    {schedulerState?.jobs?.[0] && (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                          schedulerState.jobs[0].status === "ringing"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : schedulerState.jobs[0].status === "answered"
+                              ? "bg-sky-100 text-sky-800"
+                              : schedulerState.jobs[0].status === "missed"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {schedulerState.jobs[0].status.replace(/_/g, " ")}
+                      </span>
+                    )}
+                  </div>
+
+                  {schedulerNotice && (
+                    <p className="mt-2 rounded-xl bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-indigo-900">
+                      {schedulerNotice}
+                    </p>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={triggeringRing}
+                      onClick={handleTriggerRingNow}
+                      className="flex-1 rounded-full bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {triggeringRing ? "Ringing..." : `Ring ${elderName} Now`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={runningTick}
+                      onClick={handleRunSchedulerTick}
+                      className="rounded-full border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-900 transition hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      {runningTick ? "Checking..." : "Run Tick"}
+                    </button>
+                  </div>
+                </div>
               </section>
             </div>
           </div>
@@ -3281,67 +3557,190 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Mobile Floating Dock (clean vector icons + centered call button) */}
-      <nav className="fixed inset-x-4 bottom-3 z-40 flex items-center justify-around rounded-full border border-slate-200 bg-white/95 px-4 py-2 shadow-xl backdrop-blur-md md:hidden">
+      {/* Care Sections Quick Drawer above Mobile Taskbar */}
+      {showCareDockSheet && (
+        <>
+          <div
+            onClick={() => setShowCareDockSheet(false)}
+            className="fixed inset-0 z-30 bg-slate-950/25 backdrop-blur-[1px] md:hidden"
+          />
+          <div className="fixed inset-x-4 bottom-24 z-40 rounded-[24px] border border-[#E4DCCD] bg-white p-4 shadow-2xl md:hidden">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold tracking-wider text-[#473DE0] uppercase">
+                Care Sections &amp; Tools
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCareDockSheet(false)}
+                aria-label="Close care menu"
+                className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    key: "needs",
+                    title: "Needs",
+                    count: openNeedsCount,
+                    sub: "Open items",
+                    badgeClass: "text-amber-700",
+                  },
+                  {
+                    key: "reminders",
+                    title: "Reminders",
+                    count: scheduledRemindersCount,
+                    sub: "Noor script",
+                    badgeClass: "text-[#473DE0]",
+                  },
+                  {
+                    key: "calls",
+                    title: "Call History",
+                    count: filteredCalls.length,
+                    sub: "Past talks",
+                    badgeClass: "text-slate-600",
+                  },
+                  {
+                    key: "memories",
+                    title: "Memories",
+                    count: filteredMemories.length,
+                    sub: "Bio & alerts",
+                    badgeClass: "text-emerald-700",
+                  },
+                ] as const
+              ).map((item) => {
+                const active = navSection === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setNavSection(item.key);
+                      setShowCareDockSheet(false);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={`rounded-2xl border p-3 text-left transition ${
+                      active
+                        ? "border-[#473DE0] bg-[#F5F3FF]"
+                        : "border-[#ECE7DF] bg-[#FAF8F4] hover:border-indigo-200"
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-900">
+                      {item.title}{" "}
+                      <span className={item.badgeClass}>({item.count})</span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {item.sub}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCareDockSheet(false);
+                setShowAddElder(true);
+              }}
+              className="mt-2.5 w-full rounded-xl border border-dashed border-indigo-200 bg-indigo-50/60 py-2 text-xs font-semibold text-[#473DE0] transition hover:bg-indigo-100/70"
+            >
+              + Add New Elder Profile
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Mobile Floating Dock (5 labeled actions + Care drawer + Switch Role) */}
+      <nav className="fixed inset-x-3 bottom-3 z-40 grid grid-cols-5 items-end rounded-[26px] border border-slate-200/90 bg-white/95 px-2 py-2 shadow-xl backdrop-blur-md md:hidden">
         <button
           type="button"
-          onClick={() => setNavSection("home")}
+          onClick={() => {
+            setNavSection("home");
+            setShowCareDockSheet(false);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
           aria-label="Home"
-          className={`flex h-10 w-10 items-center justify-center rounded-full ${
-            navSection === "home" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          className={`flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 transition ${
+            navSection === "home" && !showCareDockSheet
+              ? "bg-violet-50 text-[#473DE0]"
+              : "text-slate-600"
           }`}
         >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1v-9.5Z" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
+          <span className="text-[10px] font-semibold leading-none">Home</span>
         </button>
+
         <button
           type="button"
-          onClick={() => setNavSection("needs")}
-          aria-label="Needs"
-          className={`flex h-10 w-10 items-center justify-center rounded-full ${
-            navSection === "needs" ? "bg-rose-50 text-slate-900" : "text-slate-500"
+          onClick={() => setShowCareDockSheet((prev) => !prev)}
+          aria-label="Care Sections"
+          className={`relative flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 transition ${
+            showCareDockSheet || navSection !== "home"
+              ? "bg-violet-50 text-[#473DE0]"
+              : "text-slate-600"
           }`}
         >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M3 6h18M16 10a4 4 0 0 1-8 0" strokeLinecap="round" strokeLinejoin="round" />
+          {openNeedsCount + scheduledRemindersCount > 0 && (
+            <span className="absolute right-2.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-rose-500 px-1 text-[9px] font-bold text-white">
+              {openNeedsCount + scheduledRemindersCount}
+            </span>
+          )}
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" strokeLinecap="round" />
+            <rect x="9" y="3" width="6" height="4" rx="1" />
           </svg>
+          <span className="text-[10px] font-semibold leading-none">Care</span>
         </button>
+
         <Link
-          href={`/?elder=${encodeURIComponent(elderName)}`}
-          aria-label="Start Check-in Call"
-          className="flex h-12 w-12 -translate-y-2 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B4A] to-[#FA5520] text-white shadow-lg"
+          href={`/elder?elder=${encodeURIComponent(elderName)}`}
+          aria-label="Start AI Check-in"
+          className="flex flex-col items-center justify-center gap-1"
         >
-          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <span className="-mt-5 flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B4A] to-[#FA5520] text-white shadow-lg ring-4 ring-white">
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className="text-[10px] font-bold leading-none text-[#FA5520]">
+            AI Check-in
+          </span>
+        </Link>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowCareDockSheet(false);
+            openDirectCallModal();
+          }}
+          aria-label="Direct Call"
+          className={`flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 transition ${
+            showCallModal
+              ? "bg-violet-50 text-[#473DE0]"
+              : "text-slate-600"
+          }`}
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
+          <span className="text-[10px] font-semibold leading-none">Call</span>
+        </button>
+
+        <Link
+          href="/?switch=1"
+          aria-label="Switch Role"
+          className="flex flex-col items-center justify-center gap-1 rounded-2xl py-1.5 text-slate-600 transition hover:bg-amber-50 hover:text-amber-800"
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="text-[10px] font-semibold leading-none">Role</span>
         </Link>
-        <button
-          type="button"
-          onClick={() => setNavSection("reminders")}
-          aria-label="Reminders"
-          className={`flex h-10 w-10 items-center justify-center rounded-full ${
-            navSection === "reminders" ? "bg-rose-50 text-slate-900" : "text-slate-500"
-          }`}
-        >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          onClick={() => setNavSection("calls")}
-          aria-label="Calls"
-          className={`flex h-10 w-10 items-center justify-center rounded-full ${
-            navSection === "calls" ? "bg-rose-50 text-slate-900" : "text-slate-500"
-          }`}
-        >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
       </nav>
 
       {/* Add New Elder Profile Modal */}
@@ -3671,7 +4070,7 @@ export default function DashboardPage() {
 
                   <div className="border-t border-slate-100 pt-3">
                     <Link
-                      href={`/?elder=${encodeURIComponent(elderName)}`}
+                      href={`/elder?elder=${encodeURIComponent(elderName)}`}
                       className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-[#FAF9F5] px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                     >
                       <span>Start Automated AI Check-in (Noor)</span>
@@ -3685,77 +4084,6 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Live Elder Screen Preview Modal */}
-      {showElderPreview && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="flex w-full max-w-5xl flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-[#FAF9F5] px-5 py-3.5">
-              <div>
-                <h2 className="font-serif text-lg font-medium text-slate-900">
-                  {data?.elder?.name ?? elderName}&apos;s Elder Screen Preview
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Live view of how Noor appears on {data?.elder?.name ?? elderName}&apos;s screen
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-full border border-slate-200 bg-white p-0.5 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDevice("mobile")}
-                    className={`rounded-full px-3 py-1 transition ${
-                      previewDevice === "mobile"
-                        ? "bg-[#0B0B0D] text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Phone View
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDevice("desktop")}
-                    className={`rounded-full px-3 py-1 transition ${
-                      previewDevice === "desktop"
-                        ? "bg-[#0B0B0D] text-white"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Desktop View
-                  </button>
-                </div>
-
-                <Link
-                  href={`/?elder=${encodeURIComponent(elderName)}`}
-                  className="rounded-full bg-[#5B4EF5] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#4338CA]"
-                >
-                  Open Full Screen ↗
-                </Link>
-
-                <button
-                  type="button"
-                  onClick={() => setShowElderPreview(false)}
-                  className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
-            <div className="flex justify-center bg-[#EAECF2] p-4 sm:p-6">
-              <iframe
-                title="Elder Screen Live Preview"
-                src={`/?elder=${encodeURIComponent(elderName)}`}
-                className={`rounded-[28px] border-4 border-[#0B0B0D] bg-white shadow-xl transition-all ${
-                  previewDevice === "mobile"
-                    ? "h-[68vh] w-full max-w-[400px]"
-                    : "h-[72vh] w-full"
-                }`}
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

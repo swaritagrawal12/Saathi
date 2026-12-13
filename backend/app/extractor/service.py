@@ -1,11 +1,13 @@
-from typing import Protocol
+import re
+from typing import Literal, Protocol
 
 from google import genai
 from google.genai import types
 
+from app.agent.safety import evaluate_live_safety
 from app.config import Settings
-from app.extractor.schema import CallExtraction
-from app.llm.client import ChatMessage
+from app.extractor.schema import CallExtraction, EvidenceQuotes
+from app.llm.client import ChatMessage, generate_content_with_retry
 
 EXTRACTOR_SYSTEM_PROMPT = """You are a careful post-call clinical-note extractor for Saathi, an elder check-in companion.
 Read the transcript (Hindi, English, or Hinglish) and extract structured signals for the family.
@@ -63,6 +65,110 @@ def format_transcript_for_extraction(
     )
 
 
+def _infer_signals_from_transcript(
+    elder_name: str,
+    messages: list[ChatMessage],
+) -> tuple[int | None, str | None, Literal["yes", "no", "unknown"], EvidenceQuotes]:
+    """Deterministically infer clear mood & medication cues when LLM leaves gaps or is unavailable."""
+    user_turns = [m.content.strip() for m in messages if m.role == "user" and m.content.strip()]
+    if not user_turns:
+        return None, None, "unknown", EvidenceQuotes()
+
+    joined = " ".join(user_turns)
+    lowered = joined.lower()
+    quotes = EvidenceQuotes()
+
+    meds_taken: Literal["yes", "no", "unknown"] = "unknown"
+    meds_pattern = r"(?:dawai(?:yan|yaan)?|dawa(?:i|iyan|iyaan)?|tablets?|goli(?:yan)?|bp|medicines?|meds)"
+    if re.search(rf"\b{meds_pattern}\b", lowered) or re.search(
+        r"दवाई|दवाइयां|दवा|गोली|गोलियां", joined
+    ):
+        meds_quote = next(
+            (
+                t
+                for t in user_turns
+                if re.search(rf"\b{meds_pattern}\b|दवाई|दवाइयां|दवा|गोली|गोलियां", t, re.I)
+            ),
+            user_turns[0],
+        )
+        if re.search(r"\b(nahi|na|not|forgot|bhool|skip|missed)\b|नहीं|भूल", lowered):
+            meds_taken = "no"
+        elif re.search(r"\b(le li|li hai|liya|taken|took|done|yes|haan|ha)\b|ले ली|ली", lowered):
+            meds_taken = "yes"
+        quotes.meds = meds_quote[:120]
+
+    safety = evaluate_live_safety(joined)
+    if safety is not None:
+        return 1, f"{elder_name} reported an urgent health concern during the check-in.", meds_taken, quotes
+
+    if re.search(r"\b(dard|pain|akele|akeli|lonely|sad|thakan|tired|neend nahi|weak)\b|दर्द|अकेल|थक", lowered):
+        pain_quote = next(
+            (
+                t
+                for t in user_turns
+                if re.search(r"dard|pain|akele|akeli|lonely|sad|thakan|tired|weak|दर्द|अकेल|थक", t, re.I)
+            ),
+            user_turns[0],
+        )
+        quotes.mood = pain_quote[:120]
+        return 2, f"{elder_name} mentioned discomfort or fatigue.", meds_taken, quotes
+
+    if re.search(
+        r"\b(bahut accha|bahut achha|bahut badiya|khush(?:i)?|happy|shandar|wonderful|suhana|first class|top class|maza)\b|खुश|बहुत अच्छा|बढ़िया",
+        lowered,
+    ):
+        pos_quote = next(
+            (t for t in user_turns if re.search(r"accha|achha|khush|happy|badiya|suhana|maza|अच्छा|खुश", t, re.I)),
+            user_turns[0],
+        )
+        quotes.mood = pos_quote[:120]
+        return 5, f"{elder_name} sounded cheerful and upbeat.", meds_taken, quotes
+
+    if re.search(r"\b(theek|thik|accha|achha|fine|good|okay|ok|sab theek|badhiya|chai|walk)\b|ठीक|अच्छा", lowered):
+        steady_quote = next(
+            (t for t in user_turns if re.search(r"theek|thik|accha|achha|fine|good|ok|ठीक|अच्छा", t, re.I)),
+            user_turns[0],
+        )
+        quotes.mood = steady_quote[:120]
+        return 4, f"{elder_name} shared calmly that things are going fine.", meds_taken, quotes
+
+    return 3, f"{elder_name} completed the check-in calmly.", meds_taken, quotes
+
+
+def build_fallback_extraction(
+    *,
+    elder_name: str,
+    messages: list[ChatMessage],
+) -> CallExtraction:
+    """Build a reliable non-LLM CallExtraction when Gemini is temporarily unavailable."""
+    if not messages:
+        return CallExtraction(
+            summary="Call ended before any conversation took place.",
+            confidence=1.0,
+        )
+
+    user_turns = [m.content.strip() for m in messages if m.role == "user" and m.content.strip()]
+    mood, mood_reason, meds_taken, quotes = _infer_signals_from_transcript(elder_name, messages)
+    safety = evaluate_live_safety(" ".join(user_turns)) if user_turns else None
+
+    if not user_turns:
+        summary = f"Check-in started for {elder_name}, ended before {elder_name} spoke."
+    elif meds_taken == "yes":
+        summary = f"{elder_name} checked in and shared that medicines were taken ({user_turns[-1][:90]})."
+    else:
+        summary = f"{elder_name} checked in with Saathi: \"{user_turns[-1][:110]}\"."
+
+    return CallExtraction(
+        summary=summary,
+        mood=mood,
+        mood_reason=mood_reason,
+        meds_taken=meds_taken,
+        red_flags=[safety.matched_phrase] if safety else [],
+        evidence_quotes=quotes,
+        confidence=0.65,
+    )
+
+
 class GeminiSignalExtractor:
     """Post-call structured JSON extractor backed by Gemini response_schema."""
 
@@ -93,7 +199,8 @@ class GeminiSignalExtractor:
             open_followups=open_followups,
         )
 
-        response = self._client.models.generate_content(
+        response, _ = generate_content_with_retry(
+            self._client,
             model=self._model,
             contents=prompt_text,
             config=types.GenerateContentConfig(
@@ -103,7 +210,21 @@ class GeminiSignalExtractor:
                 response_schema=CallExtraction,
             ),
         )
-        return CallExtraction.model_validate_json(response.text or "{}")
+        extraction = CallExtraction.model_validate_json(response.text or "{}")
+        fallback_mood, fallback_reason, fallback_meds, fallback_quotes = _infer_signals_from_transcript(
+            elder_name, messages
+        )
+        if extraction.mood is None and fallback_mood is not None:
+            extraction.mood = fallback_mood
+            if not extraction.mood_reason and fallback_reason:
+                extraction.mood_reason = fallback_reason
+            if not extraction.evidence_quotes.mood and fallback_quotes.mood:
+                extraction.evidence_quotes.mood = fallback_quotes.mood
+        if extraction.meds_taken == "unknown" and fallback_meds != "unknown":
+            extraction.meds_taken = fallback_meds
+            if not extraction.evidence_quotes.meds and fallback_quotes.meds:
+                extraction.evidence_quotes.meds = fallback_quotes.meds
+        return extraction
 
 
 def get_signal_extractor(settings: Settings) -> SignalExtractor:

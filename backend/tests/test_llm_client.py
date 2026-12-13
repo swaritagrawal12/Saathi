@@ -68,3 +68,53 @@ def test_gemini_client_generate_reply_passes_config_and_returns_result() -> None
     assert captured["config"].system_instruction == "Be warm and concise."
     assert captured["config"].temperature == 0.4
     assert captured["config"].thinking_config.thinking_level.name == "MINIMAL"
+
+
+def test_gemini_client_retries_and_falls_back_on_503(monkeypatch) -> None:
+    monkeypatch.setattr("app.llm.client.time.sleep", lambda _s: None)
+    calls: list[str] = []
+
+    def flaky_generate_content(*, model: str, contents: object, config: object) -> object:
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+        return SimpleNamespace(text="Namaste! Main Noor hoon.")
+
+    client = GeminiLLMClient(api_key="test-key", default_model="gemini-3.5-flash-lite")
+    client._client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=flaky_generate_content)
+    )
+
+    result = client.generate_reply(
+        system_prompt="Be warm.",
+        messages=[ChatMessage(role="user", content="Hello")],
+    )
+
+    assert result.text == "Namaste! Main Noor hoon."
+    assert result.model == "gemini-2.5-flash-lite"
+    assert calls[:3] == ["gemini-3.5-flash-lite"] * 3
+    assert calls[3] == "gemini-2.5-flash-lite"
+
+
+def test_gemini_client_stream_reply_streams_chunks_and_falls_back() -> None:
+    calls: list[str] = []
+
+    def flaky_stream(*, model: str, contents: object, config: object):
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise RuntimeError("503 UNAVAILABLE")
+        return iter([SimpleNamespace(text="Namaste "), SimpleNamespace(text="Mummy!")])
+
+    client = GeminiLLMClient(api_key="test-key", default_model="gemini-3.5-flash-lite")
+    client._client = SimpleNamespace(
+        models=SimpleNamespace(generate_content_stream=flaky_stream)
+    )
+
+    chunks = list(
+        client.stream_reply(
+            system_prompt="Be warm.",
+            messages=[ChatMessage(role="user", content="Hi")],
+        )
+    )
+    assert chunks == ["Namaste ", "Mummy!"]
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]

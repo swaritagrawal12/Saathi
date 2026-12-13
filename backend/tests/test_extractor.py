@@ -179,3 +179,62 @@ def test_live_emotion_endpoint_returns_emotion(monkeypatch) -> None:
         "emotion": "lonely",
         "note": "Sending warm company your way.",
     }
+
+
+def test_gemini_extractor_backfills_null_mood_and_meds() -> None:
+    sample_json = CallExtraction(
+        summary="Mummy said everything is fine and BP tablet was taken.",
+        mood=None,
+        meds_taken="unknown",
+        confidence=0.85,
+    ).model_dump_json()
+
+    extractor = GeminiSignalExtractor(api_key="test-key")
+    extractor._client = SimpleNamespace(
+        models=SimpleNamespace(
+            generate_content=lambda **kwargs: SimpleNamespace(text=sample_json)
+        )
+    )
+
+    result = extractor.extract(
+        elder_name="Mummy",
+        messages=[ChatMessage(role="user", content="Mummy theek hain, BP ki dawai le li")],
+    )
+    assert result.mood == 4
+    assert result.meds_taken == "yes"
+    assert result.mood_reason
+
+
+def test_complete_call_falls_back_gracefully_on_503_outage() -> None:
+    class Failing503Extractor:
+        def extract(self, **kwargs) -> CallExtraction:
+            raise RuntimeError("503 UNAVAILABLE. high demand")
+
+    fake_store = FakeCompleteMemoryStore()
+    app.dependency_overrides[get_extractor_dependency] = lambda: Failing503Extractor()
+    app.dependency_overrides[get_memory_store_dependency] = lambda: fake_store
+    app.dependency_overrides[get_embedding_dependency] = lambda: None
+    try:
+        client = TestClient(app)
+        res = client.post(
+            "/calls/complete",
+            json={
+                "elder_name": "Mummy",
+                "family_contact_name": "Swarit",
+                "duration_seconds": 95,
+                "messages": [
+                    {"role": "assistant", "content": "Namaste Mummy!"},
+                    {"role": "user", "content": "Haan beta sab theek hai, BP ki dawai le li."},
+                ],
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["call_id"] == "call-999"
+    assert body["saved_to_db"] is True
+    assert body["extraction"]["mood"] == 4
+    assert body["extraction"]["meds_taken"] == "yes"
+    assert "Mummy" in body["extraction"]["summary"]

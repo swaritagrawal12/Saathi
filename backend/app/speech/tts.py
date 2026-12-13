@@ -1,5 +1,8 @@
 import asyncio
+from collections import OrderedDict
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from functools import lru_cache
 import io
 import re
 import time
@@ -13,6 +16,59 @@ from google.genai import types
 from app.config import Settings
 
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_ABBREVIATIONS_RE = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Prof|St|Pt)\.$", re.IGNORECASE)
+
+
+def split_complete_sentences(
+    buffer: str,
+    *,
+    min_chars: int = 18,
+    flush: bool = False,
+) -> tuple[list[str], str]:
+    """Extract ready-to-speak sentences from a streaming LLM text buffer.
+
+    Avoids splitting inside decimal numbers (e.g. '98.6') or common honorifics
+    ('Dr. Mehta') and merges ultra-short exclamations ('Haan!') into the next phrase.
+    """
+    ready: list[str] = []
+    start = 0
+    n = len(buffer)
+    i = 0
+
+    while i < n:
+        ch = buffer[i]
+        if ch in ".?!।\n":
+            is_decimal = (
+                ch == "."
+                and i > 0
+                and i + 1 < n
+                and buffer[i - 1].isdigit()
+                and buffer[i + 1].isdigit()
+            )
+            at_boundary = ch == "\n" or i + 1 == n or buffer[i + 1].isspace()
+            candidate_raw = buffer[start : i + 1]
+            is_abbrev = ch == "." and bool(_ABBREVIATIONS_RE.search(candidate_raw.strip()))
+            if not is_decimal and not is_abbrev and at_boundary:
+                sentence = candidate_raw.strip()
+                if len(sentence) >= min_chars:
+                    ready.append(sentence)
+                    start = i + 1
+                    while start < n and buffer[start].isspace():
+                        start += 1
+                    i = start
+                    continue
+        i += 1
+
+    remainder = buffer[start:]
+    if flush:
+        tail = remainder.strip()
+        if tail:
+            if ready and len(tail) < min_chars:
+                ready[-1] = f"{ready[-1]} {tail}"
+            else:
+                ready.append(tail)
+        remainder = ""
+    return ready, remainder
 
 
 @dataclass(frozen=True)
@@ -74,9 +130,71 @@ class EdgeTTSClient:
         self,
         voice_name: str = "en-IN-NeerjaExpressiveNeural",
         rate: str = "-5%",
+        max_cache_entries: int = 256,
     ) -> None:
         self._voice_name = voice_name
         self._rate = rate
+        self._max_cache_entries = max(0, max_cache_entries)
+        self._cache: OrderedDict[tuple[str, str, str], TTSResult] = OrderedDict()
+
+    def _cache_get(self, key: tuple[str, str, str]) -> TTSResult | None:
+        if self._max_cache_entries <= 0:
+            return None
+        hit = self._cache.get(key)
+        if hit is not None:
+            self._cache.move_to_end(key)
+        return hit
+
+    def _cache_put(self, key: tuple[str, str, str], value: TTSResult) -> None:
+        if self._max_cache_entries <= 0 or len(value.audio_bytes) > 512_000:
+            return
+        self._cache[key] = value
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._max_cache_entries:
+            self._cache.popitem(last=False)
+
+    async def stream_chunks(
+        self,
+        *,
+        text: str,
+        language_code: str = "hi-IN",
+    ) -> AsyncIterator[bytes]:
+        """Yield MP3 audio chunks progressively as Edge TTS streams them."""
+        _ = language_code
+        cleaned = re.sub(r"\s+", " ", text).strip()
+        if not cleaned:
+            raise ValueError("Cannot synthesize empty text.")
+
+        voice = select_edge_voice(cleaned, self._voice_name)
+        cache_key = (voice, self._rate, cleaned.lower())
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            yield cached.audio_bytes
+            return
+
+        start = time.perf_counter()
+        communicator = edge_tts.Communicate(cleaned, voice=voice, rate=self._rate)
+        chunks: list[bytes] = []
+        async for chunk in communicator.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                data = chunk["data"]
+                chunks.append(data)
+                yield data
+
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise RuntimeError("Edge TTS returned no audio data.")
+
+        latency_ms = int((time.perf_counter() - start) * 1000)
+        self._cache_put(
+            cache_key,
+            TTSResult(
+                audio_bytes=audio_bytes,
+                mime_type="audio/mpeg",
+                model=voice,
+                latency_ms=latency_ms,
+            ),
+        )
 
     async def synthesize(
         self,
@@ -84,13 +202,23 @@ class EdgeTTSClient:
         text: str,
         language_code: str = "hi-IN",
     ) -> TTSResult:
-        """Synthesize natural Indian Hinglish or Hindi speech as MP3."""
+        """Synthesize natural Indian Hinglish or Hindi speech as MP3 (with LRU cache)."""
         _ = language_code
-        cleaned = text.strip()
+        cleaned = re.sub(r"\s+", " ", text).strip()
         if not cleaned:
             raise ValueError("Cannot synthesize empty text.")
 
         voice = select_edge_voice(cleaned, self._voice_name)
+        cache_key = (voice, self._rate, cleaned.lower())
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return TTSResult(
+                audio_bytes=cached.audio_bytes,
+                mime_type=cached.mime_type,
+                model=cached.model,
+                latency_ms=0,
+            )
+
         start = time.perf_counter()
         communicator = edge_tts.Communicate(cleaned, voice=voice, rate=self._rate)
         chunks: list[bytes] = []
@@ -103,12 +231,14 @@ class EdgeTTSClient:
         if not audio_bytes:
             raise RuntimeError("Edge TTS returned no audio data.")
 
-        return TTSResult(
+        result = TTSResult(
             audio_bytes=audio_bytes,
             mime_type="audio/mpeg",
             model=voice,
             latency_ms=latency_ms,
         )
+        self._cache_put(cache_key, result)
+        return result
 
 
 class GeminiTTSClient:
@@ -186,11 +316,16 @@ class GeminiTTSClient:
         )
 
 
+@lru_cache(maxsize=8)
+def _cached_edge_client(voice_name: str) -> EdgeTTSClient:
+    return EdgeTTSClient(voice_name=voice_name)
+
+
 def get_tts_client(settings: Settings) -> TTSClient:
-    """Build the configured TTSClient from application settings."""
+    """Build the configured TTSClient from application settings (cached for Edge LRU reuse)."""
     provider = settings.tts_provider.lower().strip()
     if provider == "edge":
-        return EdgeTTSClient(voice_name=settings.tts_voice)
+        return _cached_edge_client(settings.tts_voice)
     if provider == "gemini":
         return GeminiTTSClient(
             api_key=settings.gemini_api_key,

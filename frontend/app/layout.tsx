@@ -21,8 +21,12 @@ const spaceGrotesk = Space_Grotesk({
 });
 
 export const metadata: Metadata = {
-  title: "Saathi — Daily Family Care & Check-in",
+  title: "Saathi · साथी — Daily Family Care & Check-in",
   description: "Warm daily Hindi, Hinglish & English check-ins for the elders you love.",
+  icons: {
+    icon: "/icon.png",
+    apple: "/saathi-logo-mark.png",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -1,7 +1,13 @@
+import asyncio
+import base64
+from collections.abc import AsyncIterator
+import json
 import logging
-from typing import Literal
+import time
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agent.prompt import ElderProfile, MemoryPack, build_system_prompt
@@ -11,10 +17,12 @@ from app.alerts.email import (
     EmailAlertPayload,
     ResendEmailNotifier,
 )
+from app.api.tts import get_tts_dependency
 from app.config import Settings, get_settings
 from app.llm.client import ChatMessage, LLMClient, get_llm_client
 from app.memory.embeddings import EmbeddingClient, GeminiEmbeddingClient
 from app.memory.store import MemoryStore, PostgresMemoryStore
+from app.speech.tts import TTSClient, split_complete_sentences
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -31,6 +39,7 @@ class ChatRequest(BaseModel):
     messages: list[MessageItem] = Field(default_factory=list)
     local_hour: int | None = Field(default=None, ge=0, le=23)
     local_time_label: str | None = Field(default=None, max_length=40)
+    include_audio: bool = True
 
 
 class LiveSafetyAlert(BaseModel):
@@ -93,16 +102,14 @@ def get_alert_notifier_dependency(
     )
 
 
-@router.post("/chat", response_model=ChatResponse)
-def chat(
+def _prepare_chat_context(
     payload: ChatRequest,
-    llm: LLMClient = Depends(get_llm_dependency),
-    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
-    embedder: EmbeddingClient | None = Depends(get_embedding_dependency),
-    notifier: AlertNotifier = Depends(get_alert_notifier_dependency),
-    settings: Settings = Depends(get_settings),
-) -> ChatResponse:
-    """Run one conversational turn with Saathi using memory pack + 3-part prompt."""
+    memory_store: MemoryStore | None,
+    embedder: EmbeddingClient | None,
+    notifier: AlertNotifier,
+    settings: Settings,
+) -> tuple[str, MemoryPack, bool, LiveSafetyAlert | None, bool, list[ChatMessage]]:
+    """Load MemoryPack, verify consent, evaluate live safety, and build system prompt."""
     memory_pack = MemoryPack(
         profile=ElderProfile(
             name=payload.elder_name,
@@ -225,6 +232,31 @@ def chat(
         )
 
     history = [ChatMessage(role=m.role, content=m.content) for m in payload.messages]
+    return system_prompt, memory_pack, memory_loaded, safety_alert, should_end_call, history
+
+
+def _sse_event(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/chat", response_model=ChatResponse)
+def chat(
+    payload: ChatRequest,
+    llm: LLMClient = Depends(get_llm_dependency),
+    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
+    embedder: EmbeddingClient | None = Depends(get_embedding_dependency),
+    notifier: AlertNotifier = Depends(get_alert_notifier_dependency),
+    settings: Settings = Depends(get_settings),
+) -> ChatResponse:
+    """Run one conversational turn with Saathi using memory pack + 3-part prompt."""
+    (
+        system_prompt,
+        memory_pack,
+        memory_loaded,
+        safety_alert,
+        should_end_call,
+        history,
+    ) = _prepare_chat_context(payload, memory_store, embedder, notifier, settings)
 
     try:
         result = llm.generate_reply(system_prompt=system_prompt, messages=history)
@@ -241,4 +273,174 @@ def chat(
         followups_count=len(memory_pack.open_followups),
         safety_alert=safety_alert,
         should_end_call=should_end_call,
+    )
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    payload: ChatRequest,
+    llm: LLMClient = Depends(get_llm_dependency),
+    tts: TTSClient = Depends(get_tts_dependency),
+    memory_store: MemoryStore | None = Depends(get_memory_store_dependency),
+    embedder: EmbeddingClient | None = Depends(get_embedding_dependency),
+    notifier: AlertNotifier = Depends(get_alert_notifier_dependency),
+    settings: Settings = Depends(get_settings),
+) -> StreamingResponse:
+    """Stream Noor's reply tokens + pipelined sentence audio clips via Server-Sent Events."""
+    (
+        system_prompt,
+        memory_pack,
+        memory_loaded,
+        safety_alert,
+        should_end_call,
+        history,
+    ) = _prepare_chat_context(payload, memory_store, embedder, notifier, settings)
+
+    async def _synth_sentence(idx: int, sentence_text: str) -> dict[str, Any]:
+        try:
+            tts_res = await tts.synthesize(text=sentence_text, language_code="hi-IN")
+            return {
+                "ok": True,
+                "index": idx,
+                "text": sentence_text,
+                "mime_type": tts_res.mime_type,
+                "model": tts_res.model,
+                "latency_ms": tts_res.latency_ms,
+                "audio_b64": base64.b64encode(tts_res.audio_bytes).decode("ascii"),
+            }
+        except Exception as exc:
+            logger.warning("Pipelined TTS failed for sentence %d: %s", idx, exc)
+            return {
+                "ok": False,
+                "index": idx,
+                "text": sentence_text,
+                "detail": str(exc),
+            }
+
+    async def _event_stream() -> AsyncIterator[str]:
+        started = time.perf_counter()
+        loop = asyncio.get_running_loop()
+        chunk_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        audio_tasks: dict[int, asyncio.Task[dict[str, Any]]] = {}
+        next_sentence_idx = 0
+        next_audio_emit_idx = 0
+        first_audio_ms: int | None = None
+
+        yield _sse_event(
+            "meta",
+            {
+                "memory_loaded": memory_loaded,
+                "followups_count": len(memory_pack.open_followups),
+                "safety_alert": safety_alert.model_dump() if safety_alert else None,
+                "should_end_call": should_end_call,
+            },
+        )
+
+        def _produce_tokens() -> None:
+            try:
+                if hasattr(llm, "stream_reply"):
+                    for token in llm.stream_reply(system_prompt=system_prompt, messages=history):
+                        if token:
+                            loop.call_soon_threadsafe(chunk_queue.put_nowait, ("delta", token))
+                else:
+                    res = llm.generate_reply(system_prompt=system_prompt, messages=history)
+                    if res.text:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, ("delta", res.text))
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, ("eof", None))
+            except Exception as exc:
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, ("error", str(exc)))
+
+        producer_task = asyncio.create_task(asyncio.to_thread(_produce_tokens))
+        full_chunks: list[str] = []
+        sentence_buf = ""
+
+        def _schedule_sentences(sentences: list[str]) -> list[str]:
+            nonlocal next_sentence_idx
+            events: list[str] = []
+            for sent in sentences:
+                idx = next_sentence_idx
+                next_sentence_idx += 1
+                events.append(_sse_event("sentence", {"index": idx, "text": sent}))
+                if payload.include_audio:
+                    audio_tasks[idx] = asyncio.create_task(_synth_sentence(idx, sent))
+            return events
+
+        def _drain_ready_audio() -> list[str]:
+            nonlocal next_audio_emit_idx, first_audio_ms
+            events: list[str] = []
+            while next_audio_emit_idx in audio_tasks and audio_tasks[next_audio_emit_idx].done():
+                task = audio_tasks.pop(next_audio_emit_idx)
+                res = task.result()
+                if res.get("ok"):
+                    if first_audio_ms is None:
+                        first_audio_ms = int((time.perf_counter() - started) * 1000)
+                    events.append(_sse_event("audio", res))
+                else:
+                    events.append(_sse_event("tts_error", res))
+                next_audio_emit_idx += 1
+            return events
+
+        try:
+            while True:
+                kind, value = await chunk_queue.get()
+                if kind == "error":
+                    yield _sse_event("error", {"detail": value})
+                    return
+                if kind == "eof":
+                    break
+
+                token = str(value)
+                full_chunks.append(token)
+                sentence_buf += token
+                yield _sse_event("delta", {"text": token})
+
+                ready_sentences, sentence_buf = split_complete_sentences(sentence_buf)
+                for ev in _schedule_sentences(ready_sentences):
+                    yield ev
+                for ev in _drain_ready_audio():
+                    yield ev
+
+            tail_sentences, _ = split_complete_sentences(sentence_buf, flush=True)
+            for ev in _schedule_sentences(tail_sentences):
+                yield ev
+
+            while next_audio_emit_idx in audio_tasks:
+                res = await audio_tasks.pop(next_audio_emit_idx)
+                if res.get("ok"):
+                    if first_audio_ms is None:
+                        first_audio_ms = int((time.perf_counter() - started) * 1000)
+                    yield _sse_event("audio", res)
+                else:
+                    yield _sse_event("tts_error", res)
+                next_audio_emit_idx += 1
+
+            await producer_task
+            full_reply = "".join(full_chunks).strip()
+            total_ms = int((time.perf_counter() - started) * 1000)
+            yield _sse_event(
+                "done",
+                {
+                    "reply": full_reply,
+                    "latency_ms": total_ms,
+                    "first_audio_ms": first_audio_ms,
+                    "memory_loaded": memory_loaded,
+                    "followups_count": len(memory_pack.open_followups),
+                    "safety_alert": safety_alert.model_dump() if safety_alert else None,
+                    "should_end_call": should_end_call,
+                },
+            )
+        finally:
+            for pending in audio_tasks.values():
+                if not pending.done():
+                    pending.cancel()
+            if not producer_task.done():
+                producer_task.cancel()
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )

@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from app.agent.prompt import ElderProfile, MemoryPack
@@ -6,8 +8,10 @@ from app.api.chat import (
     get_llm_dependency,
     get_memory_store_dependency,
 )
+from app.api.tts import get_tts_dependency
 from app.llm.client import ChatMessage, LLMResult
 from app.main import app
+from app.speech.tts import TTSResult
 
 
 class FakeLLMClient:
@@ -156,3 +160,121 @@ def test_chat_endpoint_passes_local_hour_to_prompt() -> None:
     assert res.status_code == 200
     assert "8:15 PM" in fake_llm.last_system_prompt
     assert "whole-day summary" in fake_llm.last_system_prompt
+
+
+class StreamingFakeLLMClient(FakeLLMClient):
+    def stream_reply(self, *, system_prompt: str, messages: list[ChatMessage], model=None, temperature=0.6):
+        self.last_system_prompt = system_prompt
+        self.last_messages = messages
+        for tok in [
+            "Namaste Mummy, aapki AI ",
+            "saathi Noor bol rahi hoon. ",
+            "Aaj subah nashta kaisa raha?",
+        ]:
+            yield tok
+
+
+class StreamingFakeTTSClient:
+    def __init__(self, *, fail_second: bool = False) -> None:
+        self.calls: list[str] = []
+        self.fail_second = fail_second
+
+    async def synthesize(self, *, text: str, language_code: str = "hi-IN") -> TTSResult:
+        self.calls.append(text)
+        if self.fail_second and len(self.calls) == 2:
+            raise RuntimeError("transient edge error")
+        return TTSResult(
+            audio_bytes=f"MP3:{text[:12]}".encode("utf-8"),
+            mime_type="audio/mpeg",
+            model="fake-edge",
+            latency_ms=15,
+        )
+
+
+def _parse_sse(raw_body: str) -> list[tuple[str, dict]]:
+    events: list[tuple[str, dict]] = []
+    for block in raw_body.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        ev_name = "message"
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                ev_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.split(":", 1)[1].strip())
+        events.append((ev_name, json.loads("\n".join(data_lines))))
+    return events
+
+
+def test_chat_stream_endpoint_emits_deltas_sentences_audio_and_done() -> None:
+    fake_llm = StreamingFakeLLMClient()
+    fake_tts = StreamingFakeTTSClient()
+    app.dependency_overrides[get_llm_dependency] = lambda: fake_llm
+    app.dependency_overrides[get_tts_dependency] = lambda: fake_tts
+    app.dependency_overrides[get_memory_store_dependency] = lambda: None
+    app.dependency_overrides[get_embedding_dependency] = lambda: None
+    try:
+        client = TestClient(app)
+        res = client.post(
+            "/chat/stream",
+            json={
+                "elder_name": "Mummy",
+                "family_contact_name": "Swarit",
+                "messages": [{"role": "user", "content": "Haan beta theek hoon."}],
+                "include_audio": True,
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(res.text)
+    names = [name for name, _ in events]
+    assert names[0] == "meta"
+    assert names[-1] == "done"
+    assert names.count("delta") == 3
+    assert names.count("sentence") == 2
+    assert names.count("audio") == 2
+
+    audio_events = [data for name, data in events if name == "audio"]
+    assert [a["index"] for a in audio_events] == [0, 1]
+    assert fake_tts.calls == [
+        "Namaste Mummy, aapki AI saathi Noor bol rahi hoon.",
+        "Aaj subah nashta kaisa raha?",
+    ]
+    done_payload = events[-1][1]
+    assert (
+        done_payload["reply"]
+        == "Namaste Mummy, aapki AI saathi Noor bol rahi hoon. Aaj subah nashta kaisa raha?"
+    )
+
+
+def test_chat_stream_handles_tts_error_without_failing_turn() -> None:
+    fake_llm = StreamingFakeLLMClient()
+    fake_tts = StreamingFakeTTSClient(fail_second=True)
+    app.dependency_overrides[get_llm_dependency] = lambda: fake_llm
+    app.dependency_overrides[get_tts_dependency] = lambda: fake_tts
+    app.dependency_overrides[get_memory_store_dependency] = lambda: None
+    app.dependency_overrides[get_embedding_dependency] = lambda: None
+    try:
+        client = TestClient(app)
+        res = client.post(
+            "/chat/stream",
+            json={
+                "elder_name": "Mummy",
+                "family_contact_name": "Swarit",
+                "messages": [],
+                "include_audio": True,
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert res.status_code == 200
+    events = _parse_sse(res.text)
+    names = [name for name, _ in events]
+    assert "audio" in names
+    assert "tts_error" in names
+    assert names[-1] == "done"

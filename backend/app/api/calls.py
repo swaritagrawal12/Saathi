@@ -15,8 +15,12 @@ from app.api.chat import (
 )
 from app.config import Settings, get_settings
 from app.extractor.schema import CallExtraction
-from app.extractor.service import SignalExtractor, get_signal_extractor
-from app.llm.client import ChatMessage
+from app.extractor.service import (
+    SignalExtractor,
+    build_fallback_extraction,
+    get_signal_extractor,
+)
+from app.llm.client import ChatMessage, generate_content_with_retry, is_transient_llm_error
 from app.memory.embeddings import EmbeddingClient
 from app.memory.store import MemoryStore
 
@@ -67,7 +71,8 @@ def detect_live_emotion(
         for m in messages[-4:]
     )
     client = genai.Client(api_key=settings.gemini_api_key)
-    response = client.models.generate_content(
+    response, _ = generate_content_with_retry(
+        client,
         model=settings.llm_model_extractor,
         contents=f"Recent dialogue:\n{recent_lines}",
         config=types.GenerateContentConfig(
@@ -143,7 +148,18 @@ def complete_call(
             open_followups=open_followups,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}") from exc
+        if is_transient_llm_error(exc):
+            logger.warning(
+                "Using fallback extraction for %s after transient LLM error: %s",
+                payload.elder_name,
+                exc,
+            )
+            extraction = build_fallback_extraction(
+                elder_name=payload.elder_name,
+                messages=history,
+            )
+        else:
+            raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}") from exc
 
     call_id: str | None = None
     saved_to_db = False

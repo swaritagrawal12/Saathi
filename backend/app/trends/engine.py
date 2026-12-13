@@ -373,9 +373,12 @@ def analyze_14d_trends(samples_newest_first: list[CallSignalSample]) -> TrendAna
             ref_avg = mood_avg
             ref_spread = mood_spread or 0.0
         drop_margin = max(0.8, 1.0 * ref_spread)
-        if (recent_mood_avg <= ref_avg - drop_margin and recent_mood_avg <= 3.3) or all(
-            (s.mood or 0) <= 2 for s in recent_three
-        ):
+        low_mood_calls = sum(1 for s in recent_three if (s.mood or 0) <= 3)
+        if (
+            recent_mood_avg <= ref_avg - drop_margin
+            and recent_mood_avg <= 2.8
+            and low_mood_calls >= 2
+        ) or all((s.mood or 0) <= 2 for s in recent_three):
             alerts.append(
                 TrendAlertCandidate(
                     type="mood_drop",

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
@@ -149,16 +150,25 @@ export default function BenchmarkRecorderPage() {
     <div className="min-h-screen bg-amber-50/50 text-stone-900">
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col px-4 py-8">
         <header className="mb-6 flex items-center justify-between gap-4 border-b border-amber-200 pb-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
-              20-Clip STT Benchmark Recorder
-            </h1>
-            <p className="text-sm text-stone-600">
-              Recorded locally into <code>eval/stt_clips/</code> (gitignored)
-            </p>
+          <div className="flex items-center gap-3">
+            <Image
+              src="/saathi-logo-mark.png"
+              alt="Saathi · साथी"
+              width={40}
+              height={40}
+              className="h-10 w-10 shrink-0 rounded-xl object-contain"
+            />
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
+                20-Clip STT Benchmark Recorder
+              </h1>
+              <p className="text-sm text-stone-600">
+                Recorded locally into <code>eval/stt_clips/</code> (gitignored)
+              </p>
+            </div>
           </div>
           <Link
-            href="/"
+            href="/elder"
             className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 hover:bg-stone-50"
           >
             ← Back to Check-in

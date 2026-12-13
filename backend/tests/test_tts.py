@@ -14,6 +14,7 @@ from app.speech.tts import (
     get_tts_client,
     pcm_to_wav,
     select_edge_voice,
+    split_complete_sentences,
 )
 
 
@@ -121,3 +122,63 @@ def test_tts_endpoint_returns_audio_and_headers() -> None:
     assert response.headers["x-tts-latency-ms"] == "88"
     assert response.content == b"ID3fakemp3"
     assert fake.last_text == "Namaste Mummy, chai pi li?"
+
+
+def test_edge_tts_caches_repeated_phrases(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    class FakeCommunicate:
+        def __init__(self, text: str, voice: str, rate: str) -> None:
+            nonlocal calls
+            calls += 1
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"cached-mp3-bytes"}
+
+    monkeypatch.setattr("app.speech.tts.edge_tts.Communicate", FakeCommunicate)
+    client = EdgeTTSClient()
+    first = asyncio.run(client.synthesize(text="Namaste   Mummy!"))
+    second = asyncio.run(client.synthesize(text="namaste mummy!"))
+
+    assert calls == 1
+    assert first.audio_bytes == b"cached-mp3-bytes"
+    assert second.audio_bytes == b"cached-mp3-bytes"
+    assert second.latency_ms == 0
+
+
+def test_tts_stream_endpoint_streams_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeCommunicate:
+        def __init__(self, text: str, voice: str, rate: str) -> None:
+            assert text == "Aaj neend kaisi rahi?"
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"chunkA"}
+            yield {"type": "audio", "data": b"chunkB"}
+
+    monkeypatch.setattr("app.speech.tts.edge_tts.Communicate", FakeCommunicate)
+    live_edge = EdgeTTSClient()
+    app.dependency_overrides[get_tts_dependency] = lambda: live_edge
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/tts/stream",
+            json={"text": "Aaj neend kaisi rahi?", "language_code": "hi-IN"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/mpeg")
+    assert response.content == b"chunkAchunkB"
+
+
+def test_split_complete_sentences_preserves_decimals_and_abbreviations() -> None:
+    buf = "Dr. Mehta ne 98.6 check kiya. Haan! Sab bilkul "
+    ready, rem = split_complete_sentences(buf)
+    assert ready == ["Dr. Mehta ne 98.6 check kiya."]
+    assert rem == "Haan! Sab bilkul "
+
+    # Flushing completes tiny trailing phrase cleanly without choppy splits
+    ready2, rem2 = split_complete_sentences("Haan! Sab bilkul theek hai?", flush=True)
+    assert ready2 == ["Haan! Sab bilkul theek hai?"]
+    assert rem2 == ""

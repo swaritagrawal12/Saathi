@@ -34,6 +34,17 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     alert_from_email: str = "Saathi Care <onboarding@resend.dev>"
     alert_fallback_email: str = ""
+    allowed_origins: str = ""
+
+    # Automated outbound call scheduler (optional Twilio PSTN + in-app ring)
+    scheduler_enabled: bool = True
+    scheduler_poll_seconds: int = 30
+    scheduler_grace_minutes: int = 20
+    scheduler_channel: str = "auto"
+    public_backend_url: str = "http://127.0.0.1:8000"
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
 
     model_config = SettingsConfigDict(
         env_file=ROOT_ENV_FILE,
