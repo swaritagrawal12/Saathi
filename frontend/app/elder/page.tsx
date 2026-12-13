@@ -1483,7 +1483,7 @@ export default function Home() {
                 size="md"
                 asHeading
                 englishOnly
-                subtitle={`With ${elderName || "You"} · ${activeProfile?.preferred_language ?? "Hinglish"} · ${liveStatusText}`}
+                subtitle={elderName ? `With ${elderName}` : "With you"}
               />
             </div>
 
@@ -1674,19 +1674,6 @@ export default function Home() {
               <p className="mt-2 text-sm leading-relaxed text-stone-600">
                 Tap below anytime to talk with Noor in Hindi, Hinglish, or English. Noor is right here at the bottom left.
               </p>
-
-              {activeProfile?.medicines && activeProfile.medicines.length > 0 && (
-                <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                  {activeProfile.medicines.map((med) => (
-                    <span
-                      key={med}
-                      className="rounded-full border border-[#E5DECB] bg-white px-3 py-1 text-xs font-medium text-stone-700"
-                    >
-                      {med}
-                    </span>
-                  ))}
-                </div>
-              )}
 
               {consentMissing ? (
                 <div className="mt-4 w-full rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-950">
