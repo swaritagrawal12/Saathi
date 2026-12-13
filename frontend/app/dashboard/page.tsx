@@ -781,7 +781,8 @@ function ElderAvatar({
 
 export default function DashboardPage() {
   const [elders, setElders] = useState<ElderInfo[]>([]);
-  const [elderName, setElderName] = useState<string>("Mummy");
+  const [eldersLoaded, setEldersLoaded] = useState(false);
+  const [elderName, setElderName] = useState<string>("");
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -882,16 +883,39 @@ export default function DashboardPage() {
         const res = await fetch(`${API_URL}/dashboard/elders`);
         if (!res.ok) return;
         const rows = (await res.json()) as ElderInfo[];
-        if (!cancelled && rows.length > 0) {
+        if (!cancelled) {
           setElders(rows);
-          setElderName((current) =>
-            rows.some((r) => r.name.toLowerCase() === current.toLowerCase())
-              ? current
-              : rows[0].name,
-          );
+          if (rows.length > 0) {
+            const paramElder =
+              typeof window !== "undefined"
+                ? new URLSearchParams(window.location.search).get("elder")?.trim()
+                : null;
+            setElderName((current) => {
+              if (paramElder && rows.some((r) => r.name.toLowerCase() === paramElder.toLowerCase())) {
+                return rows.find((r) => r.name.toLowerCase() === paramElder.toLowerCase())!.name;
+              }
+              return rows.some((r) => r.name.toLowerCase() === current.toLowerCase())
+                ? current
+                : rows[0].name;
+            });
+          } else {
+            setElderName("");
+            setData(null);
+            setLoading(false);
+            if (
+              typeof window !== "undefined" &&
+              new URLSearchParams(window.location.search).get("setup") === "1"
+            ) {
+              setShowAddElder(true);
+            }
+          }
         }
       } catch {
         // Silent fallback until main snapshot loads
+      } finally {
+        if (!cancelled) {
+          setEldersLoaded(true);
+        }
       }
     }
 
@@ -902,6 +926,7 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    if (!elderName) return;
     let cancelled = false;
 
     async function loadDashboard() {
@@ -961,6 +986,10 @@ export default function DashboardPage() {
   }, [elderName]);
 
   async function refreshCurrent() {
+    if (!elderName) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -2407,6 +2436,27 @@ export default function DashboardPage() {
 
           {/* Overlapping Floating Bento Body Right Under Noor */}
           <div className="relative z-10 -mt-6 space-y-5 px-4 pb-6 sm:px-7">
+            {eldersLoaded && elders.length === 0 ? (
+              <section className="rounded-[28px] border border-white bg-white p-8 text-center shadow-[0_14px_34px_rgba(30,27,75,0.08)]">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-3 py-1 text-[11px] font-bold text-[#473DE0]">
+                  First-Time Setup · स्वागत है
+                </span>
+                <h2 className="mt-3 font-serif text-2xl font-medium text-slate-950">
+                  Create Your First Elder Profile
+                </h2>
+                <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-600">
+                  Add your loved one&apos;s name, daily call time, medicines, and a 4–6 digit Family PIN. Then you can generate a 6-digit code to connect their phone!
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowAddElder(true)}
+                  className="mt-5 rounded-full bg-[#0B0B0D] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-neutral-800"
+                >
+                  + Add Loved One&apos;s Profile
+                </button>
+              </section>
+            ) : (
+              <>
             {/* Row A: Noor Spotlight Card + Lime Wellbeing Index Hero */}
             <div className="grid gap-4 lg:grid-cols-12">
               <section className="flex flex-col justify-between rounded-[26px] border border-white bg-white p-5 shadow-[0_14px_34px_rgba(30,27,75,0.08)] lg:col-span-7">
@@ -3861,6 +3911,8 @@ export default function DashboardPage() {
               </div>
             </section>
           )}
+              </>
+            )}
           </div>
         </div>
       </div>

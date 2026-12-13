@@ -200,11 +200,8 @@ function PortraitCircle({
 
 export default function Home() {
   const router = useRouter();
-  const [elderProfiles, setElderProfiles] = useState<ElderSummary[]>([
-    { name: "Mummy", preferred_language: "Hinglish", call_time: "10:00" },
-    { name: "Dadi", preferred_language: "Hindi", call_time: "10:30" },
-  ]);
-  const [elderName, setElderName] = useState<string>("Mummy");
+  const [elderProfiles, setElderProfiles] = useState<ElderSummary[]>([]);
+  const [elderName, setElderName] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -315,7 +312,7 @@ export default function Home() {
   const callResultRef = useRef<HTMLElement | null>(null);
   const callStartedAtRef = useRef<number | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
-  const elderNameRef = useRef<string>("Mummy");
+  const elderNameRef = useRef<string>("");
   const savedMessageCountRef = useRef<number>(0);
   const autoSaveInFlightRef = useRef<boolean>(false);
 
@@ -523,10 +520,7 @@ export default function Home() {
         : null;
 
     async function loadElders() {
-      let loaded: ElderSummary[] = [
-        { name: "Mummy", preferred_language: "Hinglish", call_time: "10:00" },
-        { name: "Dadi", preferred_language: "Hindi", call_time: "10:30" },
-      ];
+      let loaded: ElderSummary[] = [];
       try {
         const res = await fetch(`${API_URL}/dashboard/elders`);
         if (res.ok) {
@@ -536,7 +530,7 @@ export default function Home() {
           }
         }
       } catch {
-        // Keep default elder list when backend/DB is offline
+        // Keep empty list when backend/DB is offline
       }
       if (
         paramElder &&

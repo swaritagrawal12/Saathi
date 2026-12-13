@@ -57,18 +57,19 @@ function getTimeTheme(hour: number | null) {
 }
 
 function buildTargetHref(role: RoleMode, elder: string): string {
-  const encoded = encodeURIComponent(elder || "Mummy");
-  return role === "elder"
-    ? `/elder?elder=${encoded}`
-    : `/dashboard?elder=${encoded}`;
+  if (role === "elder") {
+    return elder ? `/elder?elder=${encodeURIComponent(elder)}` : "/elder";
+  }
+  return elder ? `/dashboard?elder=${encodeURIComponent(elder)}` : "/dashboard?setup=1";
 }
 
 export default function RoleLandingPage() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
   const [role, setRole] = useState<RoleMode>("elder");
-  const [elders, setElders] = useState<ElderOption[]>([{ name: "Mummy" }]);
-  const [selectedElder, setSelectedElder] = useState("Mummy");
+  const [elders, setElders] = useState<ElderOption[]>([]);
+  const [eldersLoaded, setEldersLoaded] = useState(false);
+  const [selectedElder, setSelectedElder] = useState("");
   const [pinDevice, setPinDevice] = useState(true);
   const [clientHour, setClientHour] = useState<number | null>(null);
   const [liveStatus, setLiveStatus] = useState<LiveDashboardSummary | null>(null);
@@ -94,7 +95,7 @@ export default function RoleLandingPage() {
       setWasElderPinned(savedRole === "elder");
 
       if (!forceSwitch && hasToken) {
-        const targetElder = queryElder || savedElder || "Mummy";
+        const targetElder = queryElder || savedElder || "";
         router.replace(buildTargetHref("elder", targetElder));
         return;
       }
@@ -103,7 +104,7 @@ export default function RoleLandingPage() {
         !forceSwitch &&
         (savedRole === "elder" || savedRole === "family")
       ) {
-        const targetElder = queryElder || savedElder || "Mummy";
+        const targetElder = queryElder || savedElder || "";
         router.replace(buildTargetHref(savedRole, targetElder));
         return;
       }
@@ -131,16 +132,22 @@ export default function RoleLandingPage() {
         const res = await fetch(`${API_URL}/dashboard/elders`);
         if (!res.ok) return;
         const list = (await res.json()) as ElderOption[];
-        if (!cancelled && Array.isArray(list) && list.length > 0) {
+        if (!cancelled && Array.isArray(list)) {
           setElders(list);
           setSelectedElder((prev) =>
-            list.some((item) => item.name.toLowerCase() === prev.toLowerCase())
-              ? prev
-              : list[0].name,
+            list.length === 0
+              ? ""
+              : list.some((item) => item.name.toLowerCase() === prev.toLowerCase())
+                ? prev
+                : list[0].name,
           );
         }
       } catch {
-        // Offline / backend starting fallback keeps default profile chip.
+        // Offline fallback leaves empty list until retry
+      } finally {
+        if (!cancelled) {
+          setEldersLoaded(true);
+        }
       }
     }
     loadElders();
@@ -150,7 +157,7 @@ export default function RoleLandingPage() {
   }, []);
 
   useEffect(() => {
-    if (role === "elder" && !pairedTokenPresent) {
+    if (!selectedElder || (role === "elder" && !pairedTokenPresent)) {
       return;
     }
     let cancelled = false;
@@ -276,7 +283,11 @@ export default function RoleLandingPage() {
     ? pairedTokenPresent
       ? `${selectedElder} · Connected · ${medCount > 0 ? `${medCount} daily med reminder(s)` : "Voice check-in ready"}`
       : "Enter 6-digit Family Pairing Code to connect this Elder phone"
-    : `${selectedElder} · ${moodLabel} · ${liveStatus?.open_needs_count ?? 0} open need(s)`;
+    : selectedElder
+      ? `${selectedElder} · ${moodLabel} · ${liveStatus?.open_needs_count ?? 0} open need(s)`
+      : eldersLoaded
+        ? "First-time setup · Create your first elder profile"
+        : "Connecting to Saathi care space...";
 
   return (
     <div className="min-h-screen bg-[#EFE9DF] px-3 py-4 text-zinc-900 sm:px-6 sm:py-8">
@@ -301,7 +312,7 @@ export default function RoleLandingPage() {
               <SaathiCompanion
                 mood={isElder ? 5 : 4}
                 state={isElder ? "speaking" : "idle"}
-                elderName={selectedElder}
+                elderName={selectedElder || "Saathi"}
                 sizeClass="h-24 w-24"
                 showBadge={false}
               />
@@ -316,7 +327,9 @@ export default function RoleLandingPage() {
                   ? pairedTokenPresent
                     ? `“Chaliye ${selectedElder}, aaj ki pyaari gupshup shuru karein?”`
                     : "“Namaste! Apna 6-digit family pairing code dalein.”"
-                  : `“Swagat hai! ${selectedElder} ki daily wellness aur updates dekhein.”`}
+                  : selectedElder
+                    ? `“Swagat hai! ${selectedElder} ki daily wellness aur updates dekhein.”`
+                    : "“Swagat hai! Apne parivar ki pehli elder profile banayein.”"}
               </h1>
               <div className="mt-3 inline-flex max-w-full items-center gap-2 rounded-2xl bg-white/15 px-3.5 py-2 text-xs text-indigo-50 backdrop-blur-xs">
                 <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
@@ -394,38 +407,53 @@ export default function RoleLandingPage() {
             </button>
           </div>
 
-          {/* Family Mode: Dynamic Elder Profile Selector + Mode Peek */}
+          {/* Family Mode: Dynamic Elder Profile Selector OR First-Time Empty State */}
           {!isElder && (
             <div className="rounded-2xl border border-[#E6DFD2] bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-stone-700">
-                  Elder Profile
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {elders.map((profile) => {
-                    const active =
-                      profile.name.toLowerCase() === selectedElder.toLowerCase();
-                    return (
-                      <button
-                        key={profile.id ?? profile.name}
-                        type="button"
-                        onClick={() => setSelectedElder(profile.name)}
-                        className={`rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
-                          active
-                            ? "border-zinc-900 bg-zinc-900 text-white shadow-2xs"
-                            : "border-[#D6CCBC] bg-[#FAF6EF] text-zinc-900 hover:bg-[#EFE7D8]"
-                        }`}
-                      >
-                        {profile.name}
-                      </button>
-                    );
-                  })}
+              {elders.length === 0 ? (
+                <div>
+                  <p className="text-xs font-bold text-stone-800">
+                    Welcome to Saathi Family Care
+                  </p>
+                  <p className="mt-1 text-xs text-stone-600">
+                    {eldersLoaded
+                      ? "No elder profiles exist yet. Create your loved one's profile and 4–6 digit Family PIN to get started."
+                      : "Loading family profiles..."}
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-stone-700">
+                      Elder Profile
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {elders.map((profile) => {
+                        const active =
+                          profile.name.toLowerCase() === selectedElder.toLowerCase();
+                        return (
+                          <button
+                            key={profile.id ?? profile.name}
+                            type="button"
+                            onClick={() => setSelectedElder(profile.name)}
+                            className={`rounded-full border px-3.5 py-1 text-xs font-semibold transition ${
+                              active
+                                ? "border-zinc-900 bg-zinc-900 text-white shadow-2xs"
+                                : "border-[#D6CCBC] bg-[#FAF6EF] text-zinc-900 hover:bg-[#EFE7D8]"
+                            }`}
+                          >
+                            {profile.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <p className="mt-2.5 text-xs text-[#473DE0]">
-                {`Opens ${selectedElder}'s Family Care Dashboard with 14-day baseline, Noor studio & alerts.`}
-              </p>
+                  <p className="mt-2.5 text-xs text-[#473DE0]">
+                    {`Opens ${selectedElder}'s Family Care Dashboard with 14-day baseline, Noor studio & alerts.`}
+                  </p>
+                </>
+              )}
             </div>
           )}
 
@@ -524,8 +552,10 @@ export default function RoleLandingPage() {
                 {isElder
                   ? `Open Noor for ${selectedElder} · बातचीत शुरू करें →`
                   : pairedTokenPresent || wasElderPinned
-                    ? `🔒 Unlock Family Dashboard for ${selectedElder} →`
-                    : `Open Family Dashboard for ${selectedElder} →`}
+                    ? `🔒 Unlock Family Dashboard for ${selectedElder || "Family"} →`
+                    : selectedElder
+                      ? `Open Family Dashboard for ${selectedElder} →`
+                      : "Set Up First Elder Profile →"}
               </button>
             </>
           )}
