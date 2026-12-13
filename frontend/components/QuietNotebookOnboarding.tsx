@@ -398,22 +398,22 @@ export function QuietNotebookOnboarding({
   );
 
   return (
-    <div className="min-h-screen bg-[#EFECE6] px-3 py-4 text-[#141416] sm:px-6 sm:py-8">
-      <main className="mx-auto w-full max-w-xl rounded-[28px] border border-[#E5E3DD] bg-[#FDFDFD] px-5 py-5 shadow-[0_14px_38px_rgba(20,20,22,0.06)] sm:px-7 sm:py-6">
-        {/* Quiet Editorial Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 pb-4">
+    <div className="min-h-screen bg-[#EAE6DC] px-3 py-4 text-[#0B0B0D] sm:px-6 sm:py-8">
+      <main className="mx-auto w-full max-w-xl rounded-[30px] border border-[#E5DEC9] bg-[#FAF6EE] px-4 py-5 shadow-[0_18px_46px_rgba(30,27,75,0.10)] sm:px-7 sm:py-6">
+        {/* Warm Editorial Header */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6DFD1] pb-4">
           <SaathiBrandMark
             surface="light"
             size="sm"
             asHeading
-            subtitle="Family & Elder Profile Setup"
+            subtitle="प्यार और देखभाल · Family Setup"
           />
           <div className="flex items-center gap-2">
             {existingEldersCount > 0 && onCancelToSwitcher && (
               <button
                 type="button"
                 onClick={onCancelToSwitcher}
-                className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+                className="rounded-xl border border-[#E2DACB] bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 transition hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
               >
                 ← Back
               </button>
@@ -421,46 +421,44 @@ export function QuietNotebookOnboarding({
             <button
               type="button"
               onClick={onSwitchToElderPairing}
-              className="rounded-lg border border-[#DAD6FB] bg-[#F3F2FD] px-3 py-1.5 text-xs font-semibold text-[#473DE0] transition hover:bg-[#E7E4FA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+              className="rounded-xl border border-[#D2CCF6] bg-[#EEECFC] px-3 py-1.5 text-xs font-bold text-[#473DE0] transition hover:bg-[#E1DCFA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
             >
               Elder Phone? Code →
             </button>
           </div>
         </header>
 
-        {/* Sticky Noor Interactive Guide Strip */}
+        {/* Sticky Vibrant Saathi Indigo Noor Guide Card */}
         <section
           aria-label="Noor assistant"
-          className={`sticky top-2 z-20 flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 shadow-xs backdrop-blur-xs transition-colors ${
-            errorMsg
-              ? "border-amber-300 bg-[#FFF8EB]/95"
-              : "border-[#E4E1F3] bg-[#F8F7FC]/95"
+          className={`sticky top-2 z-20 mt-4 flex items-center gap-3.5 rounded-2xl bg-gradient-to-r from-[#473DE0] to-[#5B4EF5] px-3.5 py-3 text-white shadow-[0_10px_24px_rgba(71,61,224,0.22)] transition-all ${
+            errorMsg ? "ring-2 ring-[#FEF08A]" : ""
           }`}
         >
-          <div className="shrink-0">
+          <div className="shrink-0 rounded-full border border-[#FEF08A]/75 bg-[#FFF9EE] p-1 shadow-xs">
             <SaathiCompanion
               mood={companionMood}
               state={noorState}
               elderName={elderName.trim() || "Saathi"}
-              sizeClass="h-14 w-14"
+              sizeClass="h-12 w-12"
               showBadge={false}
               onClick={() => {
                 if (voiceOn) speakGuidance(guidanceText);
               }}
             />
           </div>
-          <p className="min-w-0 flex-1 text-xs leading-relaxed text-[#252438] sm:text-sm">
-            <span className="font-semibold text-[#473DE0]">Noor: </span>
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-indigo-50 sm:text-sm">
+            <span className="font-bold text-[#FEF08A]">Noor: </span>
             {guidanceText}
           </p>
           <button
             type="button"
             onClick={handleToggleGuideVoice}
             aria-pressed={voiceOn}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0] ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FEF08A] ${
               voiceOn
-                ? "border-[#473DE0] bg-[#473DE0] text-white"
-                : "border-[#DCD8F5] bg-white text-[#473DE0] hover:bg-[#EEECFC]"
+                ? "bg-white text-[#473DE0] shadow-xs"
+                : "bg-[#FEF08A] text-[#1E1B24] hover:bg-[#FDE047]"
             }`}
           >
             {voiceOn ? <IconVolume muted={false} /> : <IconVolume muted />}
@@ -470,38 +468,38 @@ export function QuietNotebookOnboarding({
 
         {createdResult ? (
           /* Post-Create Confirmation & Instant Pairing Code */
-          <section className="mt-5 space-y-4 border-t border-[#ECEBE8] pt-5">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
-              <p className="text-xs font-semibold text-emerald-800">
-                Profile created &amp; protected
+          <section className="mt-4 space-y-4">
+            <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-2xs">
+              <p className="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">
+                Profile created &amp; protected ✓
               </p>
-              <h2 className="mt-1 font-serif text-xl font-medium text-zinc-900">
+              <h2 className="mt-2 font-serif text-xl font-medium text-[#0B0B0D]">
                 {createdResult.familyName} ({createdResult.relation}) → {createdResult.elderName}
               </h2>
-              <p className="mt-1 text-xs text-zinc-600">
+              <p className="mt-1 text-xs text-stone-600">
                 Saved {createdResult.familyPhone}
                 {createdResult.familyAddress ? ` · ${createdResult.familyAddress}` : ""} · Family Access PIN is active.
               </p>
             </div>
 
             {createdResult.pairingCode && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-[#C7C2EE] bg-[#F8F7FC] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCD8F2] bg-[#F5F3FF] p-4">
                 <div>
-                  <p className="text-xs font-semibold text-[#372FC2]">
+                  <p className="text-xs font-bold text-[#473DE0]">
                     Elder Phone 6-Digit Pairing Code
                   </p>
-                  <p className="mt-0.5 text-xs text-zinc-600">
+                  <p className="mt-0.5 text-xs text-stone-600">
                     Open Saathi on {createdResult.elderName}&apos;s phone, tap &ldquo;Elder Phone? Code →&rdquo;, and enter this once.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="rounded-xl border border-[#DAD6FB] bg-white px-3.5 py-2 font-mono text-lg font-bold tracking-[0.18em] text-[#141416]">
+                  <span className="rounded-xl border border-[#DAD6FB] bg-white px-3.5 py-2 font-mono text-lg font-bold tracking-[0.18em] text-[#0B0B0D]">
                     {formatCodeDisplay(createdResult.pairingCode)}
                   </span>
                   <button
                     type="button"
                     onClick={handleCopyPairingCode}
-                    className="inline-flex h-10 items-center gap-1 rounded-xl border border-[#E4E4E7] bg-white px-3 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+                    className="inline-flex h-10 items-center gap-1 rounded-xl border border-[#DAD6FB] bg-white px-3 text-xs font-semibold text-[#473DE0] hover:bg-[#EEECFC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
                   >
                     {copiedCode ? <IconCopy done /> : <IconCopy done={false} />}
                     <span>{copiedCode ? "Copied" : "Copy"}</span>
@@ -513,22 +511,22 @@ export function QuietNotebookOnboarding({
             <button
               type="button"
               onClick={() => onProfileCreated(createdResult)}
-              className="h-12 w-full rounded-xl bg-[#1B1D1E] text-sm font-semibold text-white transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+              className="h-12 w-full rounded-2xl bg-[#473DE0] text-sm font-bold text-white shadow-[0_8px_20px_rgba(71,61,224,0.25)] transition hover:bg-[#3A30C9] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
             >
               Open {createdResult.elderName}&apos;s Family Dashboard →
             </button>
           </section>
         ) : (
-          /* Single-Scroll Quiet Notebook Form */
-          <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-5">
-            {/* 01 · Your details */}
-            <section className="space-y-3 border-t border-[#ECEBE8] pt-4">
+          /* Single-Scroll Theme 2 Color-Tinted Cards */
+          <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-3.5">
+            {/* 01 · Your details (Crisp White Card) */}
+            <section className="space-y-3 rounded-2xl border border-[#E5DECB] bg-white p-4">
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#1B1D1E]">
-                  <span className="mr-1.5 font-mono text-xs text-[#473DE0]">01</span>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-[#0B0B0D]">
+                  <span className="rounded-md bg-[#EEECFC] px-2 py-0.5 font-mono text-xs font-bold text-[#473DE0]">01</span>
                   Your details
                 </h2>
-                <span className="text-xs text-zinc-500">Family caregiver</span>
+                <span className="text-xs text-stone-500">Family caregiver</span>
               </div>
 
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -617,14 +615,14 @@ export function QuietNotebookOnboarding({
               </div>
             </section>
 
-            {/* 02 · Add elderly profile */}
-            <section className="space-y-3 border-t border-[#ECEBE8] pt-4">
+            {/* 02 · Add elderly profile (Warm Marigold Card) */}
+            <section className="space-y-3 rounded-2xl border border-[#F5DEB3] bg-[#FFF9EC] p-4">
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#1B1D1E]">
-                  <span className="mr-1.5 font-mono text-xs text-[#473DE0]">02</span>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-[#0B0B0D]">
+                  <span className="rounded-md bg-[#FEF3C7] px-2 py-0.5 font-mono text-xs font-bold text-[#B45309]">02</span>
                   Add elderly profile
                 </h2>
-                <span className="text-xs text-zinc-500">Who Noor talks to</span>
+                <span className="text-xs text-amber-900/75">Who Noor talks to</span>
               </div>
 
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -750,8 +748,12 @@ export function QuietNotebookOnboarding({
                   className="mt-2 flex flex-wrap items-center gap-2"
                   onFocus={() => setFocusedField("reminders")}
                 >
-                  {[...DEFAULT_HABITS, ...extraHabits].map((habit) => {
+                  {[...DEFAULT_HABITS, ...extraHabits].map((habit, idx) => {
                     const active = selectedHabits.includes(habit);
+                    const activeStyle =
+                      idx % 2 === 1
+                        ? "border-[#F59E0B] bg-[#FEF08A] text-[#78350F]"
+                        : "border-[#473DE0] bg-[#473DE0] text-white";
                     return (
                       <button
                         key={habit}
@@ -762,8 +764,8 @@ export function QuietNotebookOnboarding({
                         }}
                         className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0] ${
                           active
-                            ? "border-[#473DE0] bg-[#EEECFC] text-[#372FC2]"
-                            : "border-[#E4E4E7] bg-[#FAFAFA] text-zinc-700 hover:bg-zinc-100"
+                            ? activeStyle
+                            : "border-[#E5DEC9] bg-white text-zinc-700 hover:bg-amber-50"
                         }`}
                       >
                         {habit}
@@ -835,19 +837,19 @@ export function QuietNotebookOnboarding({
               </div>
             </section>
 
-            {/* 03 · Family Access PIN */}
-            <section className="space-y-2.5 border-t border-[#ECEBE8] pt-4">
+            {/* 03 · Family Access PIN (Soft Lavender Card) */}
+            <section className="space-y-2.5 rounded-2xl border border-[#DCD8F2] bg-[#F5F3FF] p-4">
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#1B1D1E]">
-                  <span className="mr-1.5 font-mono text-xs text-[#473DE0]">03</span>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-[#0B0B0D]">
+                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-xs font-bold text-emerald-800">03</span>
                   Family Access PIN
                 </h2>
-                <span className="text-xs text-zinc-500">Keeps insights private</span>
+                <span className="text-xs text-indigo-900/75">Keeps insights private</span>
               </div>
 
               <div
-                className={`flex items-center justify-between gap-3 rounded-xl border bg-[#FAFAFA] px-3.5 py-2.5 transition-colors ${
-                  focusedField === "pin" ? "border-[#473DE0]" : "border-[#E5E5EA]"
+                className={`flex items-center justify-between gap-3 rounded-xl border bg-white px-3.5 py-2.5 transition-colors ${
+                  focusedField === "pin" ? "border-[#473DE0]" : "border-[#DCD8F2]"
                 }`}
               >
                 <input
@@ -890,11 +892,11 @@ export function QuietNotebookOnboarding({
               <button
                 type="submit"
                 disabled={saving}
-                className="h-12 w-full rounded-xl bg-[#1B1D1E] text-sm font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
+                className="h-12 w-full rounded-2xl bg-[#473DE0] text-sm font-bold text-white shadow-[0_8px_20px_rgba(71,61,224,0.25)] transition hover:bg-[#3A30C9] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#473DE0]"
               >
                 {saving ? "Creating Profile..." : "Create Family & Elder Profile →"}
               </button>
-              <p className="text-center text-xs text-zinc-500">
+              <p className="text-center text-xs text-stone-500">
                 Next step gives you the instant 6-digit Elder Phone pairing code
               </p>
             </div>
