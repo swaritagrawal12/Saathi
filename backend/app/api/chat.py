@@ -405,7 +405,16 @@ async def chat_stream(
                 yield ev
 
             while next_audio_emit_idx in audio_tasks:
-                res = await audio_tasks.pop(next_audio_emit_idx)
+                pending_task = audio_tasks.pop(next_audio_emit_idx)
+                try:
+                    res = await asyncio.wait_for(pending_task, timeout=14.0)
+                except asyncio.TimeoutError:
+                    res = {
+                        "ok": False,
+                        "index": next_audio_emit_idx,
+                        "text": "",
+                        "detail": "Audio synthesis timed out",
+                    }
                 if res.get("ok"):
                     if first_audio_ms is None:
                         first_audio_ms = int((time.perf_counter() - started) * 1000)

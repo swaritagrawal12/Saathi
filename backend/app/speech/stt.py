@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 from app.config import Settings
+from app.llm.client import generate_content_with_retry
 from app.speech.transliterate import devanagari_to_hinglish
 
 WHISPER_INITIAL_PROMPT = (
@@ -85,7 +86,8 @@ class GeminiSTTClient:
             f"{DEFAULT_STT_PROMPT} Primary language hint: {language_hint}.",
             types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime),
         ]
-        response = self._client.models.generate_content(
+        response, used_model = generate_content_with_retry(
+            self._client,
             model=self._model,
             contents=contents,
             config=types.GenerateContentConfig(
@@ -98,7 +100,7 @@ class GeminiSTTClient:
 
         latency_ms = int((time.perf_counter() - start) * 1000)
         text = devanagari_to_hinglish((response.text or "").strip())
-        return STTResult(text=text, model=self._model, latency_ms=latency_ms)
+        return STTResult(text=text, model=used_model, latency_ms=latency_ms)
 
 
 def decode_audio_to_16k_mono(audio_bytes: bytes) -> "np.ndarray":

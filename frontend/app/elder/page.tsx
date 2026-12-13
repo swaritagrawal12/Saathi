@@ -92,6 +92,76 @@ function pickRecorderMimeType(): string | undefined {
   return candidates.find((type) => MediaRecorder.isTypeSupported(type));
 }
 
+function isRetryableNetworkError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === "AbortError") return false;
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    return /failed to fetch|network|load failed|timeout|timed out/i.test(err.message);
+  }
+  return false;
+}
+
+function formatFriendlyError(err: unknown, fallback: string): string {
+  if (isRetryableNetworkError(err)) {
+    return "Network connection paused briefly — please try again in a moment.";
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  options?: { retries?: number; delayMs?: number; timeoutMs?: number },
+): Promise<Response> {
+  const retries = options?.retries ?? 2;
+  const delayMs = options?.delayMs ?? 900;
+  const timeoutMs = options?.timeoutMs ?? 35000;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const timeoutController = new AbortController();
+    const timer = window.setTimeout(() => timeoutController.abort(), timeoutMs);
+    const parentSignal = init.signal;
+    const onParentAbort = () => timeoutController.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        window.clearTimeout(timer);
+        throw new DOMException("Aborted", "AbortError");
+      }
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: timeoutController.signal,
+      });
+      if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt < retries) {
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs * (attempt + 1)));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (parentSignal?.aborted) {
+        throw err;
+      }
+      const timedOut = err instanceof DOMException && err.name === "AbortError";
+      if ((timedOut || isRetryableNetworkError(err)) && attempt < retries) {
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs * (attempt + 1)));
+        continue;
+      }
+      throw timedOut ? new Error("Request timed out — please try again.") : err;
+    } finally {
+      window.clearTimeout(timer);
+      if (parentSignal) {
+        parentSignal.removeEventListener("abort", onParentAbort);
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Network request failed");
+}
+
 function PortraitCircle({
   name,
   avatarUrl,
@@ -161,6 +231,8 @@ export default function Home() {
     const rafId = window.requestAnimationFrame(() => {
       setClientHour(new Date().getHours());
     });
+    // Silently wake cloud backend as soon as Elder Sanctuary mounts
+    void fetch(`${API_URL}/health`).catch(() => undefined);
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
@@ -536,11 +608,15 @@ export default function Home() {
     const gen = playbackGenRef.current;
     setSpeaking(true);
     try {
-      const response = await fetch(`${API_URL}/tts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, language_code: "hi-IN" }),
-      });
+      const response = await fetchWithRetry(
+        `${API_URL}/tts`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, language_code: "hi-IN" }),
+        },
+        { retries: 1, delayMs: 600, timeoutMs: 20000 },
+      );
       if (!response.ok) {
         throw new Error(`TTS failed (${response.status})`);
       }
@@ -548,30 +624,29 @@ export default function Home() {
       const audioBlob = await response.blob();
       const url = URL.createObjectURL(audioBlob);
       enqueueAudioClip(url, text, gen);
-    } catch (err) {
+    } catch {
       if (gen !== playbackGenRef.current) return;
       setSpeaking(false);
-      setError(
-        err instanceof Error
-          ? `Voice playback fallback (${err.message})`
-          : "Voice playback fallback",
-      );
       fallbackBrowserSpeak(text);
     }
   }
 
   async function sendToSaathiLegacy(nextMessages: ChatMessage[], localHour: number, localTimeLabel: string) {
-    const response = await fetch(`${API_URL}/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        elder_name: elderName,
-        family_contact_name: "Swarit",
-        messages: nextMessages,
-        local_hour: localHour,
-        local_time_label: localTimeLabel,
-      }),
-    });
+    const response = await fetchWithRetry(
+      `${API_URL}/chat`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          elder_name: elderNameRef.current || elderName,
+          family_contact_name: "Swarit",
+          messages: nextMessages,
+          local_hour: localHour,
+          local_time_label: localTimeLabel,
+        }),
+      },
+      { retries: 2, delayMs: 900, timeoutMs: 35000 },
+    );
 
     const data = await response.json();
     if (!response.ok) {
@@ -616,6 +691,7 @@ export default function Home() {
     let streamedText = "";
     let receivedAnyDelta = false;
     let queuedAudioClips = 0;
+    let doneReply: string | null = null;
 
     try {
       const response = await fetch(`${API_URL}/chat/stream`, {
@@ -652,7 +728,6 @@ export default function Home() {
       const decoder = new TextDecoder();
       let sseBuffer = "";
       let shouldEndAfterDone = false;
-      let doneReply: string | null = null;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -758,20 +833,16 @@ export default function Home() {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
-      if (!receivedAnyDelta && err instanceof TypeError) {
+      if (isRetryableNetworkError(err) || (!doneReply && !receivedAnyDelta)) {
         try {
           await sendToSaathiLegacy(nextMessages, localHour, localTimeLabel);
           return;
         } catch (fallbackErr) {
-          setError(
-            fallbackErr instanceof Error
-              ? fallbackErr.message
-              : "Failed to reach backend",
-          );
+          setError(formatFriendlyError(fallbackErr, "Could not reach Noor right now."));
           return;
         }
       }
-      setError(err instanceof Error ? err.message : "Failed to reach backend");
+      setError(formatFriendlyError(err, "Could not reach Noor right now."));
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -789,10 +860,14 @@ export default function Home() {
       formData.append("file", audioBlob, `checkin.${ext}`);
       formData.append("language_hint", "hi-IN");
 
-      const response = await fetch(`${API_URL}/transcribe`, {
-        method: "POST",
-        body: formData,
-      });
+      const response = await fetchWithRetry(
+        `${API_URL}/transcribe`,
+        {
+          method: "POST",
+          body: formData,
+        },
+        { retries: 2, delayMs: 800, timeoutMs: 35000 },
+      );
       const data = await response.json();
       if (!response.ok) {
         throw new Error(
@@ -807,15 +882,13 @@ export default function Home() {
       }
 
       const updated: ChatMessage[] = [
-        ...messages,
+        ...messagesRef.current,
         { role: "user", content: transcript },
       ];
       setMessages(updated);
       await sendToSaathi(updated);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to transcribe audio",
-      );
+      setError(formatFriendlyError(err, "Could not send your voice note — please try again."));
     } finally {
       setTranscribing(false);
     }
@@ -895,16 +968,20 @@ export default function Home() {
       : null;
 
     try {
-      const response = await fetch(`${API_URL}/calls/complete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          elder_name: options?.targetElderName ?? elderName,
-          family_contact_name: "Swarit",
-          duration_seconds: durationSeconds,
-          messages: targetMessages,
-        }),
-      });
+      const response = await fetchWithRetry(
+        `${API_URL}/calls/complete`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            elder_name: options?.targetElderName ?? elderName,
+            family_contact_name: "Swarit",
+            duration_seconds: durationSeconds,
+            messages: targetMessages,
+          }),
+        },
+        { retries: 2, delayMs: 900, timeoutMs: 35000 },
+      );
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.detail || `Failed to save call (${response.status})`);
@@ -918,7 +995,7 @@ export default function Home() {
         });
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save call");
+      setError(formatFriendlyError(err, "Failed to save call"));
     } finally {
       autoSaveInFlightRef.current = false;
       setCompleting(false);

@@ -69,6 +69,35 @@ def test_gemini_stt_transcribe_normalizes_mime_and_returns_result() -> None:
     assert audio_part.inline_data.data == b"abc-audio"
 
 
+def test_gemini_stt_retries_and_falls_back_on_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.llm.client.time.sleep", lambda _s: None)
+    called_models: list[str] = []
+
+    def flaky_generate_content(*, model: str, contents, config):
+        _ = (contents, config)
+        called_models.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise RuntimeError("503 UNAVAILABLE")
+        return SimpleNamespace(text="Dawai kha li")
+
+    client = GeminiSTTClient(api_key="test-key", model="gemini-3.5-flash-lite")
+    client._client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=flaky_generate_content)
+    )
+
+    result = client.transcribe(audio_bytes=b"abc-audio", mime_type="audio/webm")
+    assert result.text == "Dawai kha li"
+    assert result.model == "gemini-2.5-flash-lite"
+    assert called_models[:3] == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+    ]
+    assert called_models[-1] == "gemini-2.5-flash-lite"
+
+
 def test_get_stt_client_returns_local_whisper() -> None:
     settings = Settings(stt_provider="whisper_local", stt_model="base")
     client = get_stt_client(settings)

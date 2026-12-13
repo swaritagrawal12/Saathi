@@ -222,9 +222,13 @@ class EdgeTTSClient:
         start = time.perf_counter()
         communicator = edge_tts.Communicate(cleaned, voice=voice, rate=self._rate)
         chunks: list[bytes] = []
-        async for chunk in communicator.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                chunks.append(chunk["data"])
+
+        async def _collect() -> None:
+            async for chunk in communicator.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    chunks.append(chunk["data"])
+
+        await asyncio.wait_for(_collect(), timeout=12.0)
         latency_ms = int((time.perf_counter() - start) * 1000)
 
         audio_bytes = b"".join(chunks)
