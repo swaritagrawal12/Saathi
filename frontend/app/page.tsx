@@ -94,18 +94,15 @@ export default function RoleLandingPage() {
       setPairedTokenPresent(hasToken);
       setWasElderPinned(savedRole === "elder");
 
-      if (!forceSwitch && hasToken) {
+      if (!forceSwitch && savedRole === "family") {
         const targetElder = queryElder || savedElder || "";
-        router.replace(buildTargetHref("elder", targetElder));
+        router.replace(buildTargetHref("family", targetElder));
         return;
       }
 
-      if (
-        !forceSwitch &&
-        (savedRole === "elder" || savedRole === "family")
-      ) {
+      if (!forceSwitch && hasToken) {
         const targetElder = queryElder || savedElder || "";
-        router.replace(buildTargetHref(savedRole, targetElder));
+        router.replace(buildTargetHref("elder", targetElder));
         return;
       }
 
@@ -134,6 +131,13 @@ export default function RoleLandingPage() {
         const list = (await res.json()) as ElderOption[];
         if (!cancelled && Array.isArray(list)) {
           setElders(list);
+          if (list.length === 0 && typeof window !== "undefined") {
+            window.localStorage.removeItem(STORAGE_ELDER_KEY);
+            window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+            window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+            setPairedTokenPresent(false);
+            setWasElderPinned(false);
+          }
           setSelectedElder((prev) =>
             list.length === 0
               ? ""
@@ -222,7 +226,7 @@ export default function RoleLandingPage() {
   }
 
   function handleEnterSaathi() {
-    if (role === "family" && (pairedTokenPresent || wasElderPinned)) {
+    if (role === "family" && elders.length > 0 && selectedElder && (pairedTokenPresent || wasElderPinned)) {
       setShowFamilyPinGate(true);
       return;
     }

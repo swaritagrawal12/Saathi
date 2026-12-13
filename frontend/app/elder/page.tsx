@@ -1387,7 +1387,15 @@ export default function Home() {
 
             <button
               type="button"
-              onClick={() => router.push("/?switch=1")}
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.localStorage.removeItem(STORAGE_ROLE_KEY);
+                  window.localStorage.removeItem(STORAGE_ELDER_KEY);
+                  window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+                  window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+                }
+                router.push("/?switch=1");
+              }}
               className="mt-4 w-full text-center text-xs font-semibold text-[#473DE0] hover:underline"
             >
               Are you a family member? Go to Family Setup →
