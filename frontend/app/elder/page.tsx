@@ -211,6 +211,7 @@ export default function Home() {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [autoMicEnabled, setAutoMicEnabled] = useState(true);
   const [speaking, setSpeaking] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [liveSafetyAlert, setLiveSafetyAlert] = useState<LiveSafetyAlert | null>(null);
@@ -301,6 +302,15 @@ export default function Home() {
   const playbackGenRef = useRef<number>(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const voiceEnabledRef = useRef<boolean>(true);
+  const autoMicEnabledRef = useRef<boolean>(true);
+  const recordingRef = useRef<boolean>(false);
+  const loadingRef = useRef<boolean>(false);
+  const transcribingRef = useRef<boolean>(false);
+  const completingRef = useRef<boolean>(false);
+  const callResultActiveRef = useRef<boolean>(false);
+  const streamFinishedRef = useRef<boolean>(true);
+  const shouldAutoListenRef = useRef<boolean>(false);
+  const autoListenTimerRef = useRef<number | null>(null);
   const chatScrollContainerRef = useRef<HTMLElement | null>(null);
   const callResultRef = useRef<HTMLElement | null>(null);
   const callStartedAtRef = useRef<number | null>(null);
@@ -312,6 +322,34 @@ export default function Home() {
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
   }, [voiceEnabled]);
+
+  useEffect(() => {
+    autoMicEnabledRef.current = autoMicEnabled;
+    if (!autoMicEnabled && autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+  }, [autoMicEnabled]);
+
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
+
+  useEffect(() => {
+    transcribingRef.current = transcribing;
+  }, [transcribing]);
+
+  useEffect(() => {
+    completingRef.current = completing;
+  }, [completing]);
+
+  useEffect(() => {
+    callResultActiveRef.current = Boolean(callResult);
+  }, [callResult]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -398,7 +436,15 @@ export default function Home() {
     }
   }
 
+  function cancelAutoListen() {
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+  }
+
   function stopAudio(options?: { abortStream?: boolean }) {
+    cancelAutoListen();
     playbackGenRef.current += 1;
     if (options?.abortStream && chatAbortRef.current) {
       chatAbortRef.current.abort();
@@ -431,6 +477,7 @@ export default function Home() {
   useEffect(() => {
     const queuedClips = audioQueueRef.current;
     return () => {
+      cancelAutoListen();
       if (recorderRef.current && recorderRef.current.state === "recording") {
         recorderRef.current.stop();
       }
@@ -520,12 +567,55 @@ export default function Home() {
     };
   }, []);
 
+  function canAutoListenNow(): boolean {
+    if (typeof window === "undefined") return false;
+    const browserSpeaking =
+      "speechSynthesis" in window &&
+      (window.speechSynthesis.speaking || window.speechSynthesis.pending);
+    return (
+      autoMicEnabledRef.current &&
+      shouldAutoListenRef.current &&
+      streamFinishedRef.current &&
+      !audioPlayingRef.current &&
+      audioQueueRef.current.length === 0 &&
+      !browserSpeaking &&
+      !recordingRef.current &&
+      !loadingRef.current &&
+      !transcribingRef.current &&
+      !completingRef.current &&
+      !callResultActiveRef.current
+    );
+  }
+
+  function scheduleAutoListenAfterSpeech() {
+    if (!canAutoListenNow()) return;
+    cancelAutoListen();
+    autoListenTimerRef.current = window.setTimeout(() => {
+      autoListenTimerRef.current = null;
+      if (!canAutoListenNow()) return;
+      shouldAutoListenRef.current = false;
+      void startRecording({ isAuto: true });
+    }, 320);
+  }
+
   function fallbackBrowserSpeak(text: string) {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      scheduleAutoListenAfterSpeech();
+      return;
+    }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "hi-IN";
     utterance.rate = 0.95;
+    utterance.onend = () => {
+      setSpeaking(false);
+      scheduleAutoListenAfterSpeech();
+    };
+    utterance.onerror = () => {
+      setSpeaking(false);
+      scheduleAutoListenAfterSpeech();
+    };
+    setSpeaking(true);
     window.speechSynthesis.speak(utterance);
   }
 
@@ -544,6 +634,7 @@ export default function Home() {
     if (!nextClip) {
       audioPlayingRef.current = false;
       setSpeaking(false);
+      scheduleAutoListenAfterSpeech();
       return;
     }
 
@@ -661,19 +752,26 @@ export default function Home() {
     if (data.safety_alert?.triggered) {
       setLiveSafetyAlert(data.safety_alert as LiveSafetyAlert);
     }
+    streamFinishedRef.current = true;
+    shouldAutoListenRef.current = !data.should_end_call;
     if (data.should_end_call) {
       void saveCallData(withReply, { stopPlayback: false });
     }
+    loadingRef.current = false;
     setLoading(false);
     await speakReply(data.reply);
+    scheduleAutoListenAfterSpeech();
   }
 
   async function sendToSaathi(nextMessages: ChatMessage[]) {
     stopAudio({ abortStream: true });
+    streamFinishedRef.current = false;
+    shouldAutoListenRef.current = true;
     const streamGen = playbackGenRef.current;
     const controller = new AbortController();
     chatAbortRef.current = controller;
 
+    loadingRef.current = true;
     setLoading(true);
     setError(null);
 
@@ -816,6 +914,10 @@ export default function Home() {
 
       if (streamGen !== playbackGenRef.current) return;
 
+      streamFinishedRef.current = true;
+      loadingRef.current = false;
+      setLoading(false);
+
       const finalReply = (doneReply ?? streamedText).trim();
       const finalMessages: ChatMessage[] = finalReply
         ? [...nextMessages, { role: "assistant", content: finalReply }]
@@ -823,14 +925,18 @@ export default function Home() {
       if (finalReply) {
         setMessages(finalMessages);
       }
+      shouldAutoListenRef.current = !shouldEndAfterDone && Boolean(finalReply);
       if (shouldEndAfterDone && finalReply) {
         void saveCallData(finalMessages, { stopPlayback: false });
       }
       if (finalReply && voiceEnabledRef.current && queuedAudioClips === 0) {
         await speakReply(finalReply);
       }
+      scheduleAutoListenAfterSpeech();
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        shouldAutoListenRef.current = false;
+        streamFinishedRef.current = true;
         return;
       }
       if (isRetryableNetworkError(err) || (!doneReply && !receivedAnyDelta)) {
@@ -838,15 +944,21 @@ export default function Home() {
           await sendToSaathiLegacy(nextMessages, localHour, localTimeLabel);
           return;
         } catch (fallbackErr) {
+          shouldAutoListenRef.current = false;
+          streamFinishedRef.current = true;
           setError(formatFriendlyError(fallbackErr, "Could not reach Noor right now."));
           return;
         }
       }
+      shouldAutoListenRef.current = false;
+      streamFinishedRef.current = true;
       setError(formatFriendlyError(err, "Could not reach Noor right now."));
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
       }
+      streamFinishedRef.current = true;
+      loadingRef.current = false;
       setLoading(false);
     }
   }
@@ -894,22 +1006,20 @@ export default function Home() {
     }
   }
 
-  async function handleToggleRecording() {
-    if (recording) {
-      recorderRef.current?.stop();
-      setRecording(false);
-      return;
-    }
-
+  async function startRecording(options?: { isAuto?: boolean }) {
+    if (recordingRef.current) return;
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia
     ) {
-      setError("Microphone recording is not supported in this browser.");
+      if (!options?.isAuto) {
+        setError("Microphone recording is not supported in this browser.");
+      }
       return;
     }
 
     stopAudio({ abortStream: true });
+    shouldAutoListenRef.current = false;
     primeAudioElement();
     setError(null);
     try {
@@ -936,14 +1046,29 @@ export default function Home() {
 
       recorderRef.current = recorder;
       recorder.start();
+      recordingRef.current = true;
       setRecording(true);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? `Microphone error: ${err.message}`
-          : "Could not access microphone",
-      );
+      recordingRef.current = false;
+      setRecording(false);
+      if (!options?.isAuto) {
+        setError(
+          err instanceof Error
+            ? `Microphone error: ${err.message}`
+            : "Could not access microphone",
+        );
+      }
     }
+  }
+
+  async function handleToggleRecording() {
+    if (recordingRef.current || recording) {
+      recorderRef.current?.stop();
+      recordingRef.current = false;
+      setRecording(false);
+      return;
+    }
+    await startRecording({ isAuto: false });
   }
 
   async function saveCallData(
@@ -1464,6 +1589,20 @@ export default function Home() {
                     )}
                   </svg>
                   {voiceEnabled ? "Voice On" : "Muted"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoMicEnabled((prev) => !prev)}
+                  title="Automatically open mic after Noor finishes speaking"
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                    autoMicEnabled
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                      : "border-stone-200 bg-white text-slate-600 hover:bg-stone-50"
+                  }`}
+                >
+                  <span>🎙️</span>
+                  <span>{autoMicEnabled ? "Auto-Mic On" : "Manual Mic"}</span>
                 </button>
 
                 <button
