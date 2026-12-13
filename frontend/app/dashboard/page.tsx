@@ -205,6 +205,23 @@ const MOOD_META: Record<
   },
 };
 
+function extractApiError(body: unknown, fallback: string): string {
+  if (!body || typeof body !== "object") return fallback;
+  const detail = (body as { detail?: unknown }).detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) =>
+        item && typeof item === "object" && "msg" in item
+          ? String((item as { msg: unknown }).msg)
+          : String(item),
+      )
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.join(", ");
+  }
+  return fallback;
+}
+
 const NEED_CATEGORY_META: Record<
   ElderNeed["category"],
   { label: string; icon: string; cardBg: string }
@@ -811,6 +828,7 @@ export default function DashboardPage() {
   const [newFamilyPin, setNewFamilyPin] = useState("");
   const [newAvatarUrl, setNewAvatarUrl] = useState<string | null>(null);
   const [savingElder, setSavingElder] = useState(false);
+  const [createElderError, setCreateElderError] = useState<string | null>(null);
 
   const [familyPinInput, setFamilyPinInput] = useState("");
   const [savingFamilyPin, setSavingFamilyPin] = useState(false);
@@ -1126,11 +1144,12 @@ export default function DashboardPage() {
 
     const cleanPin = newFamilyPin.replace(/\D/g, "");
     if (cleanPin.length < 4 || cleanPin.length > 6) {
-      setError("Please set a 4 to 6 digit Family Access PIN for switching to Dashboard.");
+      setCreateElderError("Please set a 4 to 6 digit Family Access PIN for switching to Dashboard.");
       return;
     }
 
     setSavingElder(true);
+    setCreateElderError(null);
     setError(null);
     try {
       const medicines = newMedicines
@@ -1162,7 +1181,7 @@ export default function DashboardPage() {
       });
       const body = await res.json();
       if (!res.ok) {
-        throw new Error(body.detail || "Failed to add elder profile");
+        throw new Error(extractApiError(body, "Failed to add elder profile"));
       }
       const created = body as ElderInfo;
       setElders((prev) => [...prev, created]);
@@ -1178,7 +1197,7 @@ export default function DashboardPage() {
       setNewFamilyPin("");
       setNewAvatarUrl(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add profile");
+      setCreateElderError(err instanceof Error ? err.message : "Failed to add profile");
     } finally {
       setSavingElder(false);
     }
@@ -1186,7 +1205,10 @@ export default function DashboardPage() {
 
   async function handleSaveFamilyPin(e: FormEvent) {
     e.preventDefault();
-    if (!data?.elder?.id) return;
+    if (!data?.elder?.id) {
+      setFamilyPinNotice("Wait for elder profile to finish loading, then try again.");
+      return;
+    }
     const cleaned = familyPinInput.replace(/\D/g, "");
     if (cleaned.length < 4 || cleaned.length > 6) {
       setFamilyPinNotice("Enter a 4 to 6 digit PIN.");
@@ -1202,8 +1224,13 @@ export default function DashboardPage() {
       });
       const body = await res.json();
       if (!res.ok) {
-        throw new Error(body.detail || "Could not save Family PIN");
+        throw new Error(extractApiError(body, "Could not save Family PIN"));
       }
+      setData((prev) =>
+        prev && prev.elder
+          ? { ...prev, elder: { ...prev.elder, has_family_pin: true } }
+          : prev,
+      );
       setFamilyPinInput("");
       setFamilyPinNotice(
         `Family PIN saved for ${data.elder.name}. Elder phone now requires this PIN to open Family Dashboard.`,
@@ -4027,7 +4054,7 @@ export default function DashboardPage() {
       {/* Add New Elder Profile Modal */}
       {showAddElder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="text-lg font-bold text-slate-900">
                 Add Loved One&apos;s Profile
@@ -4215,10 +4242,19 @@ export default function DashboardPage() {
                 </span>
               </label>
 
+              {createElderError && (
+                <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {createElderError}
+                </p>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddElder(false)}
+                  onClick={() => {
+                    setShowAddElder(false);
+                    setCreateElderError(null);
+                  }}
                   className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Cancel

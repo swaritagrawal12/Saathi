@@ -150,6 +150,9 @@ export default function RoleLandingPage() {
   }, []);
 
   useEffect(() => {
+    if (role === "elder" && !pairedTokenPresent) {
+      return;
+    }
     let cancelled = false;
     async function loadElderPulse() {
       try {
@@ -182,7 +185,7 @@ export default function RoleLandingPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedElder]);
+  }, [selectedElder, role, pairedTokenPresent]);
 
   const timeTheme = useMemo(() => getTimeTheme(clientHour), [clientHour]);
   const activeElderProfile = useMemo(

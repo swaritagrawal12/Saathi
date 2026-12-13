@@ -104,3 +104,63 @@ def test_postgres_memory_store_parses_elder_calls_and_memories(
     assert pack.recent_summaries == ["Yesterday: mild knee pain."]
     assert pack.open_followups == ["Ask about knee pain today."]
     assert pack.relevant_memories == ["Grandson Aarav won science fair."]
+
+
+def test_postgres_memory_store_update_elder_profile_pin_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed: list[tuple[str, tuple]] = []
+
+    class FakeResult:
+        def __init__(self, one=None):
+            self._one = one
+
+        def fetchone(self):
+            return self._one
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql: str, params=()):
+            executed.append((sql, tuple(params)))
+            return FakeResult(
+                one={
+                    "id": "0438debc-67c6-4589-aa18-1e15c3633012",
+                    "name": "Mummy",
+                    "preferred_language": "Hinglish",
+                    "call_time": "10:00",
+                    "medicines": [],
+                    "interests": [],
+                    "family_contacts": [],
+                    "avatar_url": None,
+                    "phone": None,
+                    "consent_date": None,
+                    "has_family_pin": True,
+                }
+            )
+
+        def commit(self):
+            return None
+
+    store = PostgresMemoryStore("postgresql://fake")
+    monkeypatch.setattr(store, "_connect", lambda: FakeConn())
+
+    updated = store.update_elder_profile(
+        elder_id="0438debc-67c6-4589-aa18-1e15c3633012",
+        family_pin="2468",
+    )
+
+    assert updated is not None
+    assert updated["has_family_pin"] is True
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "set family_pin_hash = %s" in sql
+    assert "trim(%s)" not in sql
+    assert "%s is not null" not in sql
+    assert len(params) == 2
+    assert params[0].startswith("pbkdf2_sha256$")
+    assert params[1] == "0438debc-67c6-4589-aa18-1e15c3633012"

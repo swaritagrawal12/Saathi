@@ -295,6 +295,8 @@ def update_elder_profile(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not update elder profile: {exc}") from exc
     if row is None:
         raise HTTPException(status_code=404, detail="Elder profile not found")
     return ElderInfo.model_validate(row)

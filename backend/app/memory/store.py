@@ -1002,7 +1002,28 @@ class PostgresMemoryStore:
             return None
         pin_hash = hash_family_pin(family_pin) if family_pin is not None and family_pin.strip() else None
         with self._connect() as conn:
-            next_contacts_json: str | None = None
+            set_clauses: list[str] = []
+            params: list[Any] = []
+
+            if avatar_url is not None:
+                set_clauses.append("avatar_url = %s")
+                params.append(avatar_url)
+            if preferred_language is not None:
+                set_clauses.append("preferred_language = %s")
+                params.append(preferred_language)
+            if call_time is not None:
+                set_clauses.append("call_time = %s")
+                params.append(call_time)
+            if medicines is not None:
+                set_clauses.append("medicines = %s::jsonb")
+                params.append(json.dumps(medicines))
+            if interests is not None:
+                set_clauses.append("interests = %s::jsonb")
+                params.append(json.dumps(interests))
+            if phone is not None:
+                clean_phone = phone.strip() or None
+                set_clauses.append("phone = %s")
+                params.append(clean_phone)
             if family_alert_email is not None:
                 existing_row = conn.execute(
                     "select family_contacts from public.elders where id = %s::uuid",
@@ -1021,25 +1042,43 @@ class PostgresMemoryStore:
                     contacts[0] = updated_first
                 elif clean_email:
                     contacts = [{"name": "Family", "relation": "family", "email": clean_email}]
-                next_contacts_json = json.dumps(contacts)
+                set_clauses.append("family_contacts = %s::jsonb")
+                params.append(json.dumps(contacts))
+            if pin_hash is not None:
+                set_clauses.append("family_pin_hash = %s")
+                params.append(pin_hash)
+            if consent_granted is True:
+                set_clauses.append("consent_date = coalesce(consent_date, now())")
+            elif consent_granted is False:
+                set_clauses.append("consent_date = null")
 
+            if not set_clauses:
+                row = conn.execute(
+                    """
+                    select
+                      id::text as id,
+                      name,
+                      preferred_language,
+                      call_time,
+                      medicines,
+                      interests,
+                      family_contacts,
+                      avatar_url,
+                      phone,
+                      consent_date,
+                      (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
+                    from public.elders
+                    where id = %s::uuid
+                    """,
+                    (elder_id,),
+                ).fetchone()
+                return row
+
+            params.append(elder_id)
             row = conn.execute(
-                """
+                f"""
                 update public.elders
-                set
-                  avatar_url = coalesce(%s, avatar_url),
-                  preferred_language = coalesce(%s, preferred_language),
-                  call_time = coalesce(%s, call_time),
-                  medicines = coalesce(%s::jsonb, medicines),
-                  interests = coalesce(%s::jsonb, interests),
-                  phone = case when %s is not null then nullif(trim(%s), '') else phone end,
-                  family_contacts = coalesce(%s::jsonb, family_contacts),
-                  family_pin_hash = coalesce(%s, family_pin_hash),
-                  consent_date = case
-                    when %s is true then coalesce(consent_date, now())
-                    when %s is false then null
-                    else consent_date
-                  end
+                set {", ".join(set_clauses)}
                 where id = %s::uuid
                 returning
                   id::text as id,
@@ -1054,20 +1093,7 @@ class PostgresMemoryStore:
                   consent_date,
                   (family_pin_hash is not null and family_pin_hash <> '') as has_family_pin
                 """,
-                (
-                    avatar_url,
-                    preferred_language,
-                    call_time,
-                    json.dumps(medicines) if medicines is not None else None,
-                    json.dumps(interests) if interests is not None else None,
-                    phone,
-                    phone,
-                    next_contacts_json,
-                    pin_hash,
-                    consent_granted,
-                    consent_granted,
-                    elder_id,
-                ),
+                tuple(params),
             ).fetchone()
             conn.commit()
             return row
