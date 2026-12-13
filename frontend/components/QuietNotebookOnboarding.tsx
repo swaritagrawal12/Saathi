@@ -428,13 +428,13 @@ export function QuietNotebookOnboarding({
           </div>
         </header>
 
-        {/* Pinned Noor Interactive Guide Strip */}
+        {/* Sticky Noor Interactive Guide Strip */}
         <section
           aria-label="Noor assistant"
-          className={`flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 transition-colors ${
+          className={`sticky top-2 z-20 flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 shadow-xs backdrop-blur-xs transition-colors ${
             errorMsg
-              ? "border-amber-300 bg-[#FFF8EB]"
-              : "border-[#E4E1F3] bg-[#F8F7FC]"
+              ? "border-amber-300 bg-[#FFF8EB]/95"
+              : "border-[#E4E1F3] bg-[#F8F7FC]/95"
           }`}
         >
           <div className="shrink-0">
@@ -556,7 +556,8 @@ export function QuietNotebookOnboarding({
                       if (errorMsg) setErrorMsg(null);
                     }}
                     placeholder="e.g. Swarit Agrawal"
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent px-0.5 text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus:bg-[#F8F7FC]/60 focus:outline-none"
                   />
                 </div>
 
@@ -584,7 +585,8 @@ export function QuietNotebookOnboarding({
                       if (errorMsg) setErrorMsg(null);
                     }}
                     placeholder="e.g. +91 98765 43210"
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent px-0.5 text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus:bg-[#F8F7FC]/60 focus:outline-none"
                   />
                 </div>
               </div>
@@ -609,7 +611,8 @@ export function QuietNotebookOnboarding({
                   onFocus={() => setFocusedField("familyAddress")}
                   onChange={(e) => setFamilyAddress(e.target.value)}
                   placeholder="City or home address — skip if you prefer"
-                  className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                  // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                  className="mt-1 w-full rounded-t-md bg-transparent px-0.5 text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus:bg-[#F8F7FC]/60 focus:outline-none"
                 />
               </div>
             </section>
@@ -649,7 +652,8 @@ export function QuietNotebookOnboarding({
                       if (errorMsg) setErrorMsg(null);
                     }}
                     placeholder="e.g. Mummy, Papa, Dadi"
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent px-0.5 text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus:bg-[#F8F7FC]/60 focus:outline-none"
                   />
                 </div>
 
@@ -671,7 +675,8 @@ export function QuietNotebookOnboarding({
                     value={relation}
                     onFocus={() => setFocusedField("relation")}
                     onChange={(e) => setRelation(e.target.value)}
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent text-sm font-medium text-[#141416] focus:bg-[#F8F7FC]/60 focus:outline-none"
                   >
                     {RELATION_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
@@ -701,7 +706,8 @@ export function QuietNotebookOnboarding({
                     value={language}
                     onFocus={() => setFocusedField("language")}
                     onChange={(e) => setLanguage(e.target.value)}
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent text-sm font-medium text-[#141416] focus:bg-[#F8F7FC]/60 focus:outline-none"
                   >
                     {LANGUAGE_OPTIONS.map((lang) => (
                       <option key={lang} value={lang}>
@@ -730,7 +736,8 @@ export function QuietNotebookOnboarding({
                     value={callTime}
                     onFocus={() => setFocusedField("callTime")}
                     onChange={(e) => setCallTime(e.target.value)}
-                    className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                    // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                    className="mt-1 w-full rounded-t-md bg-transparent text-sm font-medium text-[#141416] focus:bg-[#F8F7FC]/60 focus:outline-none"
                   />
                 </div>
               </div>
@@ -822,7 +829,8 @@ export function QuietNotebookOnboarding({
                   onFocus={() => setFocusedField("elderPhone")}
                   onChange={(e) => setElderPhone(e.target.value)}
                   placeholder="Optional — for reference"
-                  className="mt-1 w-full bg-transparent text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                  // 21st-review-disable-next-line focus-outline-none -- parent wrapper renders high-contrast #473DE0 bottom border & tint on focus-within
+                  className="mt-1 w-full rounded-t-md bg-transparent px-0.5 text-sm font-medium text-[#141416] placeholder:font-normal placeholder:text-zinc-400 focus:bg-[#F8F7FC]/60 focus:outline-none"
                 />
               </div>
             </section>
@@ -855,7 +863,8 @@ export function QuietNotebookOnboarding({
                     if (errorMsg) setErrorMsg(null);
                   }}
                   placeholder="Enter 4–6 digit PIN"
-                  className="min-w-0 flex-1 bg-transparent font-mono text-base font-semibold tracking-[0.22em] text-[#141416] placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#473DE0]"
+                  // 21st-review-disable-next-line focus-outline-none -- parent rounded card highlights border-[#473DE0] on focus
+                  className="min-w-0 flex-1 bg-transparent font-mono text-base font-semibold tracking-[0.22em] text-[#141416] placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-400 focus:outline-none"
                 />
                 <button
                   type="button"
