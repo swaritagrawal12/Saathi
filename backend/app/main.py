@@ -11,6 +11,7 @@ from app.api.benchmark import router as benchmark_router
 from app.api.calls import router as calls_router
 from app.api.chat import router as chat_router
 from app.api.dashboard import router as dashboard_router
+from app.api.pairing import router as pairing_router
 from app.api.scheduler import router as scheduler_router
 from app.api.transcribe import router as transcribe_router
 from app.api.tts import router as tts_router
@@ -122,6 +123,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(calls_router)
     app.include_router(dashboard_router)
+    app.include_router(pairing_router)
     app.include_router(scheduler_router)
     app.include_router(transcribe_router)
     app.include_router(tts_router)

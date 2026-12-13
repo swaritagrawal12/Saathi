@@ -23,6 +23,8 @@ type LiveDashboardSummary = {
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const STORAGE_ROLE_KEY = "saathi_device_role";
 const STORAGE_ELDER_KEY = "saathi_device_elder";
+const STORAGE_DEVICE_TOKEN_KEY = "saathi_device_token";
+const STORAGE_PAIRED_LABEL_KEY = "saathi_paired_label";
 
 function getTimeTheme(hour: number | null) {
   if (hour === null) {
@@ -69,6 +71,10 @@ export default function RoleLandingPage() {
   const [pinDevice, setPinDevice] = useState(true);
   const [clientHour, setClientHour] = useState<number | null>(null);
   const [liveStatus, setLiveStatus] = useState<LiveDashboardSummary | null>(null);
+  const [pairCodeInput, setPairCodeInput] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [pairedTokenPresent, setPairedTokenPresent] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +85,8 @@ export default function RoleLandingPage() {
       const queryElder = params.get("elder");
       const savedRole = window.localStorage.getItem(STORAGE_ROLE_KEY);
       const savedElder = window.localStorage.getItem(STORAGE_ELDER_KEY);
+      const savedToken = window.localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
+      setPairedTokenPresent(Boolean(savedToken));
 
       if (
         !forceSwitch &&
@@ -176,6 +184,12 @@ export default function RoleLandingPage() {
 
   function handleEnterSaathi() {
     if (typeof window !== "undefined") {
+      if (role === "family") {
+        // Switching to Family mode clears any elder device token so this phone never rings.
+        window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+        window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+        setPairedTokenPresent(false);
+      }
       if (pinDevice) {
         window.localStorage.setItem(STORAGE_ROLE_KEY, role);
         window.localStorage.setItem(STORAGE_ELDER_KEY, selectedElder);
@@ -184,6 +198,42 @@ export default function RoleLandingPage() {
       }
     }
     router.push(buildTargetHref(role, selectedElder));
+  }
+
+  async function handlePairWithCode() {
+    const digits = pairCodeInput.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setPairingError("Please enter the 6-digit pairing code from the Family Dashboard.");
+      return;
+    }
+    setPairingBusy(true);
+    setPairingError(null);
+    try {
+      const res = await fetch(`${API_URL}/pairing/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: digits,
+          device_role: "elder",
+          device_label: "Elder Phone",
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Invalid or expired pairing code");
+      }
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, body.device_token);
+        window.localStorage.setItem(STORAGE_ROLE_KEY, "elder");
+        window.localStorage.setItem(STORAGE_ELDER_KEY, body.elder_name);
+        window.localStorage.setItem(STORAGE_PAIRED_LABEL_KEY, body.device_label || "Elder Phone");
+      }
+      router.push(buildTargetHref("elder", body.elder_name));
+    } catch (err) {
+      setPairingError(err instanceof Error ? err.message : "Could not pair phone");
+    } finally {
+      setPairingBusy(false);
+    }
   }
 
   if (!ready) {
@@ -356,6 +406,52 @@ export default function RoleLandingPage() {
                 : `Opens ${selectedElder}'s Family Care Dashboard with 14-day baseline, Noor studio & alerts.`}
             </p>
           </div>
+
+          {isElder && (
+            <div className="rounded-2xl border border-amber-200 bg-[#FFF9EC] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-amber-950">
+                    Connect Elder Phone with Family 6-Digit Code
+                  </p>
+                  <p className="text-[11px] text-amber-900/80">
+                    Locks this phone to the elder profile so calls ring only here (₹0 in-app sync).
+                  </p>
+                </div>
+                {pairedTokenPresent && (
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                    ✓ Phone Paired
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={7}
+                  value={pairCodeInput}
+                  onChange={(e) => {
+                    setPairCodeInput(e.target.value);
+                    if (pairingError) setPairingError(null);
+                  }}
+                  placeholder="Enter 6-digit code (e.g. 482910)"
+                  className="flex-1 rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 text-center font-mono text-base font-bold tracking-[0.22em] text-zinc-900 placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:text-stone-400 focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={pairingBusy || pairCodeInput.replace(/\D/g, "").length !== 6}
+                  onClick={() => void handlePairWithCode()}
+                  className="rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                >
+                  {pairingBusy ? "Connecting..." : "Connect Phone →"}
+                </button>
+              </div>
+              {pairingError && (
+                <p className="mt-2 text-xs font-medium text-rose-700">{pairingError}</p>
+              )}
+            </div>
+          )}
 
           {/* Pin Role to Device Toggle */}
           <button

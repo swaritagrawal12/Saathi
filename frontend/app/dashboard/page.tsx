@@ -140,6 +140,31 @@ type SchedulerSnapshot = {
   jobs: ScheduledCallJob[];
 };
 
+type PairingCodeInfo = {
+  id: string;
+  elder_id: string;
+  elder_name: string;
+  code: string;
+  status: string;
+  expires_at: string;
+};
+
+type PairedDeviceInfo = {
+  id: string;
+  device_role: "elder" | "family";
+  device_label: string;
+  last_seen_at: string;
+  created_at: string;
+};
+
+type ElderPairingStatus = {
+  elder_id: string;
+  elder_name: string;
+  active_code: PairingCodeInfo | null;
+  linked_elder_devices: PairedDeviceInfo[];
+  linked_family_devices: PairedDeviceInfo[];
+};
+
 type ActivityRollupItem = DailyActivity & {
   callTime: string;
 };
@@ -799,6 +824,10 @@ export default function DashboardPage() {
   const [runningTick, setRunningTick] = useState(false);
   const [triggeringRing, setTriggeringRing] = useState(false);
   const [schedulerNotice, setSchedulerNotice] = useState<string | null>(null);
+  const [pairingStatus, setPairingStatus] = useState<ElderPairingStatus | null>(null);
+  const [generatingCode, setGeneratingCode] = useState(false);
+  const [pairingNotice, setPairingNotice] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const heroPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const heroPullStartYRef = useRef<number | null>(null);
@@ -853,9 +882,12 @@ export default function DashboardPage() {
 
     async function loadDashboard() {
       try {
-        const [response, schedRes] = await Promise.all([
+        const [response, schedRes, pairRes] = await Promise.all([
           fetch(`${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`),
           fetch(`${API_URL}/scheduler/jobs?elder_name=${encodeURIComponent(elderName)}&limit=6`).catch(
+            () => null,
+          ),
+          fetch(`${API_URL}/pairing/status?elder_name=${encodeURIComponent(elderName)}`).catch(
             () => null,
           ),
         ]);
@@ -869,9 +901,14 @@ export default function DashboardPage() {
           schedRes && schedRes.ok
             ? ((await schedRes.json()) as SchedulerSnapshot)
             : null;
+        const pairBody =
+          pairRes && pairRes.ok
+            ? ((await pairRes.json()) as ElderPairingStatus)
+            : null;
         if (!cancelled) {
           setData(body as DashboardData);
           if (schedBody) setSchedulerState(schedBody);
+          if (pairBody) setPairingStatus(pairBody);
           setError(null);
         }
       } catch (err) {
@@ -903,10 +940,13 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [dashRes, eldersRes, schedRes] = await Promise.all([
+      const [dashRes, eldersRes, schedRes, pairRes] = await Promise.all([
         fetch(`${API_URL}/dashboard?elder_name=${encodeURIComponent(elderName)}&limit=30`),
         fetch(`${API_URL}/dashboard/elders`),
         fetch(`${API_URL}/scheduler/jobs?elder_name=${encodeURIComponent(elderName)}&limit=6`).catch(
+          () => null,
+        ),
+        fetch(`${API_URL}/pairing/status?elder_name=${encodeURIComponent(elderName)}`).catch(
           () => null,
         ),
       ]);
@@ -922,6 +962,9 @@ export default function DashboardPage() {
       }
       if (schedRes && schedRes.ok) {
         setSchedulerState((await schedRes.json()) as SchedulerSnapshot);
+      }
+      if (pairRes && pairRes.ok) {
+        setPairingStatus((await pairRes.json()) as ElderPairingStatus);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard");
@@ -969,7 +1012,7 @@ export default function DashboardPage() {
         throw new Error(body.detail || "Could not trigger incoming call");
       }
       setSchedulerNotice(
-        `Ringing ${elderName} via ${body.channel === "twilio" ? "phone + app" : "Elder App"}! Open /elder to Pick Up.`,
+        `Ringing ${elderName}'s paired Elder Phone! It will ring only on the elder device.`,
       );
       await refreshCurrent();
     } catch (err) {
@@ -979,6 +1022,57 @@ export default function DashboardPage() {
     } finally {
       setTriggeringRing(false);
     }
+  }
+
+  async function handleGeneratePairingCode() {
+    setGeneratingCode(true);
+    setPairingNotice(null);
+    setCopiedCode(false);
+    try {
+      const res = await fetch(`${API_URL}/pairing/codes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ elder_name: elderName, ttl_minutes: 15 }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || "Could not create pairing code");
+      }
+      setPairingNotice(
+        `Enter code ${body.code.slice(0, 3)} ${body.code.slice(3)} on ${elderName}'s phone within 15 minutes.`,
+      );
+      await refreshCurrent();
+    } catch (err) {
+      setPairingNotice(
+        err instanceof Error ? err.message : "Could not generate pairing code",
+      );
+    } finally {
+      setGeneratingCode(false);
+    }
+  }
+
+  async function handleRevokePairedDevice(deviceId: string) {
+    setPairingNotice(null);
+    try {
+      const res = await fetch(`${API_URL}/pairing/devices/${deviceId}/revoke`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        throw new Error("Could not unpair device");
+      }
+      setPairingNotice("Unpaired elder device.");
+      await refreshCurrent();
+    } catch (err) {
+      setPairingNotice(err instanceof Error ? err.message : "Could not unpair device");
+    }
+  }
+
+  function handleCopyPairingCode(code: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(code).then(() => {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    });
   }
 
   async function handleHeroPhotoChange(e: ChangeEvent<HTMLInputElement>) {
@@ -3505,6 +3599,82 @@ export default function DashboardPage() {
                     >
                       {runningTick ? "Checking..." : "Run Tick"}
                     </button>
+                  </div>
+
+                  {/* Two-Device Pairing Sync Card */}
+                  <div className="mt-3 rounded-xl border border-indigo-100 bg-white/90 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                          Pair {elderName}&apos;s Phone
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {pairingStatus?.linked_elder_devices?.length
+                            ? `${pairingStatus.linked_elder_devices.length} elder device linked · calls ring only on their phone`
+                            : "Generate a 6-digit code so assigned calls ring only on their phone."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={generatingCode}
+                        onClick={handleGeneratePairingCode}
+                        className="rounded-full bg-[#0B0B0D] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50"
+                      >
+                        {generatingCode ? "Generating..." : "Get 6-Digit Code"}
+                      </button>
+                    </div>
+
+                    {pairingStatus?.active_code && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-[#FFF9EC] px-3 py-2">
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase text-amber-900">
+                            Active Pairing Code (15 min)
+                          </p>
+                          <p className="font-mono text-lg font-extrabold tracking-[0.22em] text-zinc-950">
+                            {pairingStatus.active_code.code.slice(0, 3)}{" "}
+                            {pairingStatus.active_code.code.slice(3)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyPairingCode(pairingStatus.active_code!.code)
+                          }
+                          className="rounded-full border border-amber-300 bg-white px-3 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-50"
+                        >
+                          {copiedCode ? "Copied ✓" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+
+                    {pairingStatus?.linked_elder_devices &&
+                      pairingStatus.linked_elder_devices.length > 0 && (
+                        <div className="mt-2 space-y-1.5">
+                          {pairingStatus.linked_elder_devices.map((dev) => (
+                            <div
+                              key={dev.id}
+                              className="flex items-center justify-between rounded-lg bg-emerald-50/80 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="font-semibold text-emerald-900">
+                                ● {dev.device_label} connected
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleRevokePairedDevice(dev.id)}
+                                className="font-semibold text-rose-700 hover:underline"
+                              >
+                                Unpair
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                    {pairingNotice && (
+                      <p className="mt-2 text-[11px] font-medium text-indigo-900">
+                        {pairingNotice}
+                      </p>
+                    )}
                   </div>
                 </div>
               </section>

@@ -1,7 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
+import {
+  IncomingCallPayload,
+  IncomingCallScreen,
+} from "../../components/IncomingCallScreen";
 import {
   CompanionState,
   EmotionTag,
@@ -58,45 +63,13 @@ type LiveSafetyAlert = {
   family_notified: boolean;
 };
 
-type IncomingCallJob = {
-  id: string;
-  elder_name: string;
-  kind: string;
-  channel: string;
-  scheduled_for: string;
-  reminder_instruction?: string | null;
-};
-
-function playSoftRingChime() {
-  if (typeof window === "undefined") return;
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const notes = [587.33, 783.99, 880.0];
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.09, now + idx * 0.14 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.36);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.14);
-      osc.stop(now + idx * 0.14 + 0.38);
-    });
-    window.setTimeout(() => {
-      void ctx.close().catch(() => undefined);
-    }, 1000);
-  } catch {
-    // Web Audio may stay muted until user gesture
-  }
-}
+type IncomingCallJob = IncomingCallPayload;
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const STORAGE_DEVICE_TOKEN_KEY = "saathi_device_token";
+const STORAGE_ROLE_KEY = "saathi_device_role";
+const STORAGE_ELDER_KEY = "saathi_device_elder";
+const STORAGE_PAIRED_LABEL_KEY = "saathi_paired_label";
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
@@ -159,6 +132,7 @@ function PortraitCircle({
 }
 
 export default function Home() {
+  const router = useRouter();
   const [elderProfiles, setElderProfiles] = useState<ElderSummary[]>([
     { name: "Mummy", preferred_language: "Hinglish", call_time: "10:00" },
     { name: "Dadi", preferred_language: "Hindi", call_time: "10:30" },
@@ -181,13 +155,60 @@ export default function Home() {
   const [grantingConsent, setGrantingConsent] = useState(false);
   const [clientHour, setClientHour] = useState<number | null>(null);
   const [incomingCall, setIncomingCall] = useState<IncomingCallJob | null>(null);
-  const lastChimeJobIdRef = useRef<string | null>(null);
+  const [deviceToken, setDeviceToken] = useState<string | null>(null);
+  const [pairedLocked, setPairedLocked] = useState<boolean>(false);
+  const [confirmUnpair, setConfirmUnpair] = useState<boolean>(false);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
       setClientHour(new Date().getHours());
     });
     return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const storedToken = window.localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
+    if (!storedToken) return;
+
+    let cancelled = false;
+    async function verifyToken(token: string) {
+      try {
+        const res = await fetch(`${API_URL}/pairing/me`, {
+          headers: { "X-Saathi-Device-Token": token },
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as {
+          paired: boolean;
+          device_role?: string | null;
+          elder_name?: string | null;
+        };
+        if (cancelled) return;
+        if (body.paired && body.device_role === "elder" && body.elder_name) {
+          setDeviceToken(token);
+          setPairedLocked(true);
+          setElderName(body.elder_name);
+          window.localStorage.setItem(STORAGE_ROLE_KEY, "elder");
+          window.localStorage.setItem(STORAGE_ELDER_KEY, body.elder_name);
+        } else if (!body.paired) {
+          window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+          window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+          setDeviceToken(null);
+          setPairedLocked(false);
+        }
+      } catch {
+        // Keep stored token silently while offline; next poll retries
+        if (!cancelled) {
+          setDeviceToken(token);
+          setPairedLocked(true);
+        }
+      }
+    }
+
+    void verifyToken(storedToken);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -1080,8 +1101,13 @@ export default function Home() {
 
     async function pollIncomingRing() {
       try {
+        const headers: Record<string, string> = {};
+        if (deviceToken) {
+          headers["X-Saathi-Device-Token"] = deviceToken;
+        }
         const res = await fetch(
           `${API_URL}/scheduler/ringing?elder_name=${encodeURIComponent(elderName)}`,
+          { headers },
         );
         if (!res.ok) return;
         const payload = (await res.json()) as {
@@ -1091,10 +1117,6 @@ export default function Home() {
         if (cancelled) return;
         if (payload.ringing && payload.job) {
           setIncomingCall(payload.job);
-          if (lastChimeJobIdRef.current !== payload.job.id) {
-            lastChimeJobIdRef.current = payload.job.id;
-            playSoftRingChime();
-          }
         } else {
           setIncomingCall(null);
         }
@@ -1106,12 +1128,12 @@ export default function Home() {
     void pollIncomingRing();
     const timerId = window.setInterval(() => {
       void pollIncomingRing();
-    }, 5000);
+    }, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(timerId);
     };
-  }, [elderName, messages.length, loading, completing, consentMissing]);
+  }, [elderName, deviceToken, messages.length, loading, completing, consentMissing]);
 
   const liveStatusText = recording
     ? `Listening to ${elderName}...`
@@ -1167,47 +1189,12 @@ export default function Home() {
         )}
 
         {activeIncomingCall && messages.length === 0 && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-emerald-200 bg-gradient-to-r from-[#ECFDF5] via-[#F0FDF4] to-[#FEF9C3] p-4 text-slate-900 shadow-[0_18px_40px_rgba(6,78,59,0.22)] sm:px-5"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-lg font-bold text-white shadow-sm">
-                <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400 opacity-40" />
-                <span className="relative">📞</span>
-              </div>
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                  Incoming Scheduled Check-in · नूर का फ़ोन
-                </p>
-                <p className="font-serif text-lg font-semibold text-slate-950">
-                  Noor is calling {elderName}
-                </p>
-                <p className="text-xs text-slate-600">
-                  {activeIncomingCall.reminder_instruction
-                    ? `Gentle reminder: ${activeIncomingCall.reminder_instruction}`
-                    : "Tap Pick Up to start today's warm 3-minute check-in."}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleDismissIncomingCall}
-                className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                Not Now
-              </button>
-              <button
-                type="button"
-                onClick={handleAnswerIncomingCall}
-                className="rounded-full bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
-              >
-                Pick Up · कॉल उठाएं
-              </button>
-            </div>
-          </div>
+          <IncomingCallScreen
+            call={activeIncomingCall}
+            elderName={elderName}
+            onAnswer={handleAnswerIncomingCall}
+            onDecline={handleDismissIncomingCall}
+          />
         )}
 
         {/* Two-Column Split Sanctuary: Vivid Noor Stage Left + Overlapping Floating Dialogue Sheet Right */}
@@ -1317,37 +1304,48 @@ export default function Home() {
             {/* Chat Header Controls */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 bg-[#FAF9F5] px-5 py-3.5">
               <div className="flex items-center gap-2.5">
-                <select
-                  aria-label="Elder profile"
-                  value={elderName}
-                  onChange={(e) => {
-                    const nextElder = e.target.value;
-                    if (
-                      messages.some((m) => m.role === "user") &&
-                      savedMessageCountRef.current < messages.length &&
-                      !autoSaveInFlightRef.current
-                    ) {
-                      void saveCallData(messages, {
-                        stopPlayback: true,
-                        targetElderName: elderName,
-                      });
-                    }
-                    callStartedAtRef.current = null;
-                    savedMessageCountRef.current = 0;
-                    setMessages([]);
-                    setCallResult(null);
-                    setLiveSafetyAlert(null);
-                    setElderName(nextElder);
-                  }}
-                  disabled={busy || recording}
-                  className="bg-transparent font-serif text-lg font-medium text-slate-900 focus:outline-none disabled:opacity-60"
-                >
-                  {elderProfiles.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                {pairedLocked ? (
+                  <div className="flex items-center gap-2">
+                    <span className="font-serif text-lg font-medium text-slate-900">
+                      {elderName}
+                    </span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                      ● Paired
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    aria-label="Elder profile"
+                    value={elderName}
+                    onChange={(e) => {
+                      const nextElder = e.target.value;
+                      if (
+                        messages.some((m) => m.role === "user") &&
+                        savedMessageCountRef.current < messages.length &&
+                        !autoSaveInFlightRef.current
+                      ) {
+                        void saveCallData(messages, {
+                          stopPlayback: true,
+                          targetElderName: elderName,
+                        });
+                      }
+                      callStartedAtRef.current = null;
+                      savedMessageCountRef.current = 0;
+                      setMessages([]);
+                      setCallResult(null);
+                      setLiveSafetyAlert(null);
+                      setElderName(nextElder);
+                    }}
+                    disabled={busy || recording}
+                    className="bg-transparent font-serif text-lg font-medium text-slate-900 focus:outline-none disabled:opacity-60"
+                  >
+                    {elderProfiles.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <span
                   className={`inline-block h-2 w-2 rounded-full ${
                     recording
@@ -1705,7 +1703,13 @@ export default function Home() {
         <nav
           aria-label="Elder utility taskbar"
           className={`mt-5 grid gap-2 rounded-2xl bg-white/95 p-2 shadow-lg backdrop-blur-xs ${
-            messages.length > 0 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"
+            pairedLocked
+              ? messages.length > 0
+                ? "grid-cols-3"
+                : "grid-cols-2"
+              : messages.length > 0
+                ? "grid-cols-2 sm:grid-cols-4"
+                : "grid-cols-3"
           }`}
         >
           {messages.length > 0 &&
@@ -1732,19 +1736,52 @@ export default function Home() {
             <span>↺</span>
             <span>Restart</span>
           </button>
-          <Link
-            href={`/dashboard?elder=${encodeURIComponent(elderName)}`}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2.5 text-xs font-semibold text-[#473DE0] transition hover:bg-violet-100"
-          >
-            <span>Dashboard</span>
-          </Link>
-          <Link
-            href="/?switch=1"
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-200"
-          >
-            <span>⇄</span>
-            <span>Switch Role</span>
-          </Link>
+          {pairedLocked ? (
+            confirmUnpair ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+                    window.localStorage.removeItem(STORAGE_PAIRED_LABEL_KEY);
+                    window.localStorage.removeItem(STORAGE_ROLE_KEY);
+                  }
+                  setDeviceToken(null);
+                  setPairedLocked(false);
+                  setConfirmUnpair(false);
+                  router.push("/?switch=1");
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-100 px-3 py-2.5 text-xs font-bold text-rose-800 transition hover:bg-rose-200"
+              >
+                Tap to Confirm Unpair
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmUnpair(true)}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+              >
+                <span>🔗</span>
+                <span>Paired · Switch?</span>
+              </button>
+            )
+          ) : (
+            <>
+              <Link
+                href={`/dashboard?elder=${encodeURIComponent(elderName)}`}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-violet-50 px-3 py-2.5 text-xs font-semibold text-[#473DE0] transition hover:bg-violet-100"
+              >
+                <span>Dashboard</span>
+              </Link>
+              <Link
+                href="/?switch=1"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-200"
+              >
+                <span>⇄</span>
+                <span>Switch Role</span>
+              </Link>
+            </>
+          )}
         </nav>
       </main>
     </div>

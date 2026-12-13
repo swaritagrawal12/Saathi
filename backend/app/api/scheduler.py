@@ -5,13 +5,15 @@ from html import escape
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.alerts.email import AlertNotifier
 from app.api.chat import get_alert_notifier_dependency
+from app.api.pairing import get_pairing_store_dependency
 from app.config import Settings, get_settings
+from app.pairing.service import PairingStore
 from app.scheduler.dispatchers import OutboundDispatcher, get_outbound_dispatcher
 from app.scheduler.service import PostgresSchedulerStore, SchedulerService, SchedulerStore
 
@@ -160,15 +162,36 @@ def trigger_manual_ring(
 
 @router.get("/ringing", response_model=RingingStatusResponse)
 def get_ringing_status(
-    elder_name: str = Query(min_length=1, max_length=80),
+    elder_name: str | None = Query(default=None, max_length=80),
+    device_token: str | None = Query(default=None),
+    x_saathi_device_token: str | None = Header(default=None, alias="X-Saathi-Device-Token"),
     store: SchedulerStore | None = Depends(get_scheduler_store_dependency),
+    pairing_store: PairingStore | None = Depends(get_pairing_store_dependency),
 ) -> RingingStatusResponse:
     if store is None:
         return RingingStatusResponse(ringing=False, job=None)
+
+    target_elder_name = (elder_name or "").strip()
+    token = (x_saathi_device_token or device_token or "").strip()
+    if token and pairing_store is not None:
+        try:
+            resolved = pairing_store.resolve_device_token(device_token=token, touch=True)
+        except Exception:
+            logger.warning("Device token resolution failed on /scheduler/ringing", exc_info=True)
+            resolved = None
+        if resolved is None:
+            return RingingStatusResponse(ringing=False, job=None)
+        if resolved.get("device_role") != "elder":
+            # Family devices never ring when an outbound call is assigned to an elder.
+            return RingingStatusResponse(ringing=False, job=None)
+        target_elder_name = resolved.get("elder_name") or target_elder_name
+
+    if not target_elder_name:
+        return RingingStatusResponse(ringing=False, job=None)
     try:
-        job = store.get_ringing_job(elder_name=elder_name)
+        job = store.get_ringing_job(elder_name=target_elder_name)
     except Exception:
-        logger.warning("Ringing check fell back quietly for %s", elder_name, exc_info=True)
+        logger.warning("Ringing check fell back quietly for %s", target_elder_name, exc_info=True)
         return RingingStatusResponse(ringing=False, job=None)
     if job is None:
         return RingingStatusResponse(ringing=False, job=None)
